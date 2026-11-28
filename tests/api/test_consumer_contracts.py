@@ -31,6 +31,7 @@ import pytest
 pact = pytest.importorskip("pact", reason="pact-python is a dev dependency")
 
 ADMIN = {"X-API-Key": "key-admin"}
+SUPPORT = {"X-API-Key": "key-support"}
 # The consumers' contracts use these keys; 97 is a rival buyer for the sold-seat state.
 BUYER, RIVAL = "key-user-98", "key-user-97"
 
@@ -63,19 +64,22 @@ def _buy(client: httpx.Client, key: str, seat_id: int) -> int:
     return int(placed.json()["id"])
 
 
-def states(client: httpx.Client) -> dict[str, Callable[[], dict[str, int]]]:
+State = dict[str, int | str]
+
+
+def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
     """Each consumer state: create its data, return the ids the pact asks for."""
 
-    def available() -> dict[str, int]:
+    def available() -> State:
         event_id, seat_ids = _new_event(client, 4)
         return {"eventId": event_id, "seatId": seat_ids[0]}
 
-    def sold() -> dict[str, int]:
+    def sold() -> State:
         event_id, seat_ids = _new_event(client, 2)
         _buy(client, RIVAL, seat_ids[0])
         return {"eventId": event_id, "seatId": seat_ids[0]}
 
-    def holds_seats() -> dict[str, int]:
+    def holds_seats() -> State:
         # The buyer holds the first seat; a rival holds the second.
         event_id, seat_ids = _new_event(client, 4)
         for key, seat_id in [(BUYER, seat_ids[0]), (RIVAL, seat_ids[1])]:
@@ -84,7 +88,7 @@ def states(client: httpx.Client) -> dict[str, Callable[[], dict[str, int]]]:
             ).raise_for_status()
         return {"eventId": event_id, "seatId": seat_ids[0], "rivalSeatId": seat_ids[1]}
 
-    def shop_open() -> dict[str, int]:
+    def shop_open() -> State:
         # An event with seats and an add-on, and a merch item.
         event_id, seat_ids = _new_event(client, 4)
         add_on = client.post(
@@ -112,9 +116,38 @@ def states(client: httpx.Client) -> dict[str, Callable[[], dict[str, int]]]:
             "merchId": merch.json()["id"],
         }
 
-    def has_order() -> dict[str, int]:
+    def has_order() -> State:
         _, seat_ids = _new_event(client, 2)
         return {"orderId": _buy(client, BUYER, seat_ids[0])}
+
+    def support_case() -> State:
+        # A buyer with an order (a seat and a poster) and a seat on hold, as
+        # support would find them from the reference the buyer quotes.
+        event_id, seat_ids = _new_event(client, 3)
+        poster = client.post(
+            "/admin/products",
+            headers=ADMIN,
+            json={"name": "Poster", "category": "merch", "price_cents": 1200},
+        )
+        poster.raise_for_status()
+        placed = client.post(
+            "/orders",
+            headers={"X-API-Key": BUYER},
+            json={
+                "seat_ids": [seat_ids[0]],
+                "products": [{"product_id": poster.json()["id"], "quantity": 1}],
+            },
+        )
+        placed.raise_for_status()
+        client.put(
+            f"/events/{event_id}/hold",
+            headers={"X-API-Key": BUYER},
+            json={"seat_ids": [seat_ids[1]]},
+        ).raise_for_status()
+        reference = placed.json()["reference"]
+        found = client.get(f"/support/orders/{reference}", headers=SUPPORT)
+        found.raise_for_status()
+        return {"reference": reference, "buyerId": found.json()["buyer"]["id"]}
 
     return {
         "events exist": lambda: {},  # the seed data has them
@@ -124,6 +157,7 @@ def states(client: httpx.Client) -> dict[str, Callable[[], dict[str, int]]]:
         "the buyer holds a seat": holds_seats,
         # The seed data has the demo promo codes, such as WELCOME10.
         "the shop has products": shop_open,
+        "a buyer has an order and a hold": support_case,
     }
 
 
@@ -135,7 +169,7 @@ def state_url(client: httpx.Client) -> Iterator[str]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:  # noqa: N802 - the stdlib's name
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            body: dict[str, int] = {}
+            body: State = {}
             if data.get("action", "setup") == "setup" and data.get("state"):
                 handler = handlers.get(data["state"])
                 if handler is None:

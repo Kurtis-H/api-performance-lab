@@ -194,6 +194,10 @@ class OrderItemOut(BaseModel):
 
 class OrderOut(BaseModel):
     id: int
+    reference: str = Field(
+        description="What the buyer quotes to support, such as BK-7Q4M-2X9C.",
+        examples=["BK-7Q4M-2X9C"],
+    )
     total_cents: int = Field(description="What was paid: seats and products, less any discount.")
     created_at: datetime
     items: list[OrderItemOut] = Field(description="The seats.")
@@ -204,6 +208,62 @@ class OrderOut(BaseModel):
 
 class OrderPage(BaseModel):
     items: list[OrderOut]
+    limit: int
+    offset: int
+
+
+# ------------------------------------------------------------- support console
+
+
+class SupportBuyer(BaseModel):
+    id: int
+    name: str
+
+
+class SupportOrderOut(OrderOut):
+    """An order as support sees it: the buyer's order, plus who the buyer is."""
+
+    buyer: SupportBuyer
+
+
+class SupportOrderSummary(BaseModel):
+    id: int
+    reference: str
+    total_cents: int
+    created_at: datetime
+    seat_count: int
+    product_count: int = Field(description="Units of products, not lines.")
+    promo_code: str | None
+
+
+class SupportHoldOut(BaseModel):
+    event_id: int
+    event_name: str
+    seat_id: int
+    label: str
+    expires_at: datetime
+
+
+class SupportBuyerOut(BaseModel):
+    id: int
+    name: str
+    order_count: int
+    orders: list[SupportOrderSummary] = Field(description="The 20 most recent, newest first.")
+    holds: list[SupportHoldOut] = Field(description="Holds that haven't expired yet.")
+
+
+class AuditEntryOut(BaseModel):
+    id: int
+    actor_id: int
+    actor_name: str
+    action: str = Field(description='"order_lookup" or "buyer_lookup".')
+    target: str = Field(description="What was looked up: a reference or a buyer id.")
+    found: bool
+    created_at: datetime
+
+
+class AuditPage(BaseModel):
+    items: list[AuditEntryOut]
     limit: int
     offset: int
 

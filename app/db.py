@@ -36,6 +36,9 @@ class User(Base):
     # SHA-256 of the key, hex; the key itself is never stored (app/keys.py).
     api_key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Support staff can look up orders and buyers (and nothing else); every
+    # lookup they make is written to support_audit.
+    is_support: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class Event(Base):
@@ -73,6 +76,8 @@ class Order(Base):
     total_cents: Mapped[int] = mapped_column(Integer)
     discount_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     promo_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # What the buyer quotes to support, such as BK-7Q4M-2X9C (app/reference.py).
+    reference: Mapped[str] = mapped_column(String(12), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -149,6 +154,24 @@ class OrderItem(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
     seat_id: Mapped[int] = mapped_column(ForeignKey("seats.id"))
     price_cents: Mapped[int] = mapped_column(Integer)
+
+
+class SupportAudit(Base):
+    """One row per support lookup: who looked, at what, and whether it was found.
+
+    Written in the same transaction as the lookup and committed before any
+    data is returned, so there is no way to see a buyer's data without a row
+    here. Misses are kept too: a run of misses is how guessing shows up.
+    """
+
+    __tablename__ = "support_audit"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(20))
+    target: Mapped[str] = mapped_column(String(40))
+    found: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 # ---------------------------------------------------------------- query counting
@@ -282,12 +305,48 @@ def _add_order_discounts(engine: Engine) -> None:
         )
 
 
+def _add_support(engine: Engine) -> None:
+    """Migrate a database from before the support console.
+
+    Users gain the support flag. Orders gain a reference; existing orders get
+    a random one in the same alphabet as new ones (app/reference.py). The
+    subquery refers to its row so Postgres draws new random letters per order.
+    """
+    from app.reference import ALPHABET, PREFIX
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE users "
+                "ADD COLUMN IF NOT EXISTS is_support BOOLEAN NOT NULL DEFAULT false"
+            )
+        )
+        conn.execute(text("ALTER TABLE orders ADD COLUMN IF NOT EXISTS reference VARCHAR(12)"))
+        conn.execute(
+            text(
+                "UPDATE orders SET reference = :prefix || '-' || substr(t.s, 1, 4) || '-' "
+                "|| substr(t.s, 5, 4) "
+                "FROM (SELECT o.id AS oid, (SELECT string_agg(substr(:alphabet, "
+                "1 + floor(random() * length(:alphabet))::int, 1), '') "
+                "FROM generate_series(1, 8) WHERE o.id IS NOT NULL) AS s "
+                "FROM orders o WHERE o.reference IS NULL) AS t "
+                "WHERE orders.id = t.oid"
+            ),
+            {"prefix": PREFIX, "alphabet": ALPHABET},
+        )
+        conn.execute(text("ALTER TABLE orders ALTER COLUMN reference SET NOT NULL"))
+        conn.execute(
+            text("CREATE UNIQUE INDEX IF NOT EXISTS orders_reference_key ON orders (reference)")
+        )
+
+
 def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     """Create tables, run the in-place migrations, then add or drop the seat index."""
     Base.metadata.create_all(engine)
     _hash_stored_keys(engine)
     _add_seat_layout(engine)
     _add_order_discounts(engine)
+    _add_support(engine)
     with engine.begin() as conn:
         if with_seat_index:
             conn.execute(

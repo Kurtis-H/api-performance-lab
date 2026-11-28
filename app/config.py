@@ -23,6 +23,7 @@ KNOWN_BUGS: dict[str, str] = {
     "hold_race": "Holds are checked in the seat-locking query, which misses holds made meanwhile",
     "oversell": "Product stock is checked without a lock, so the last one sells many times",
     "promo_race": "Promo uses are checked without a lock, so a one-use code is used many times",
+    "unaudited_lookup": "Support lookups skip the audit log, so no one can see who looked at what",
 }
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/booking"

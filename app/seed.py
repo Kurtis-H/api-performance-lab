@@ -19,6 +19,7 @@ from app.db import init_db, make_engine
 from app.keys import hash_key
 
 ADMIN_KEY = "key-admin"
+SUPPORT_KEY = "key-support"
 
 
 def user_key(n: int) -> str:
@@ -29,8 +30,8 @@ def reset(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE promo_codes, order_products, products, seat_holds, order_items, orders, "
-                "seats, events, users "
+                "TRUNCATE support_audit, promo_codes, order_products, products, seat_holds, "
+                "order_items, orders, seats, events, users "
                 "RESTART IDENTITY CASCADE"
             )
         )
@@ -51,6 +52,14 @@ def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
                 "FROM generate_series(1, :n) AS g"
             ),
             {"n": users},
+        )
+        # Added after the buyers, so key-user-N stays user id N + 1.
+        conn.execute(
+            text(
+                "INSERT INTO users (name, api_key_hash, is_admin, is_support) "
+                "VALUES ('Support', :key, false, true)"
+            ),
+            {"key": hash_key(SUPPORT_KEY)},
         )
         conn.execute(
             text(

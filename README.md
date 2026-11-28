@@ -9,9 +9,9 @@ Building it, the load tests also found **three real problems I hadn't planted** 
 
 Everything here is free: Python, Postgres, k6, Prometheus, Grafana, Schemathesis and Newman, run on GitHub Actions' free runners.
 
-## The six problems
+## The problems
 
-Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The last three are correctness races, measured with pytest.
+Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions and the audit gap are measured with pytest.
 
 | Problem | Switch on | What it does to the API | Caught by |
 |---|---|---|---|
@@ -24,8 +24,9 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [Two holders, one seat](docs/problems/hold-race.md) | `hold_race` | 2 to 11 of 20 buyers hold the same seat | 20-holder contention test, 5 rounds (pytest) |
 | [Overselling the last item](docs/problems/oversell.md) | `oversell` | 10 to 15 of 30 buyers get the last shirt; stock still reads 0 | 30-buyer contention test (pytest) |
 | [One-use code used many times](docs/problems/promo-race.md) | `promo_race` | a single-use code is used up to 20 times; its counter still reads 1 | 20-buyer contention test (pytest) |
+| [Unaudited support lookups](docs/problems/unaudited-lookup.md) | `unaudited_lookup` | support can read any buyer's orders and leave no record; every response still looks right | audit-log test (pytest) |
 
-Six of the nine don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Seven of the ten don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -175,6 +176,23 @@ Demo codes in the seed data: `WELCOME10` (10% off everything), `SEATS20` (20% of
 An order of seats alone costs no extra queries: the product and promo lookups only run when an order has them. Rows are locked in one order everywhere (seats, the buyer, products, then the promo code), so orders and holds can't deadlock.
 
 **The fuzzer found two crashes on the first run.** Product and event ids are 32-bit in Postgres, but the request schema allowed up to 2^53, so a large id made the database fail (500) instead of answering 404. Schemathesis generated exactly that id within seconds.
+
+## Support console
+
+Support staff help buyers with their orders. They have a role of their own, separate from admins, and every lookup they make is recorded.
+
+| Request | What it does |
+|---|---|
+| `GET /support/orders/{reference}` | Any buyer's order, by the reference on their receipt, with who the buyer is |
+| `GET /support/buyers/{id}` | A buyer's 20 most recent orders and the seats they hold right now |
+| `GET /admin/support-audit?actor_id=` | Every lookup: who, what, when, and whether it was found (admins only) |
+
+* **References, not ids.** Every order gets a reference such as `BK-7Q4M-2X9C`. It's random, so one reference doesn't lead to the next, and it leaves out 0, 1, I, L and O, which are easy to misread. Support can type it in any case, with or without spaces and dashes.
+* **Least privilege.** Support can use these two lookups and nothing else: every `/admin` route answers them 403. Buyers get 403 from the console, even for their own orders. Staff accounts aren't buyers, so looking up a colleague answers 404.
+* **No lookup without a record.** The audit row is written and committed before any data is returned, so if it can't be written the lookup fails. Misses are recorded too, because a run of misses is what guessing looks like. Odd input is stored safely: a NUL byte would otherwise make Postgres refuse the row.
+* **Support can't read their own trail.** Only admins read the audit log, so it can't be checked or worked around by the people it records.
+
+The seed data has a support account, `key-support`. Existing databases are migrated in place: older orders get references in the same format.
 
 ## Security
 
