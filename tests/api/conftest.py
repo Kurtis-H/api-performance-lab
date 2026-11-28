@@ -33,6 +33,10 @@ EXTRA_ADMIN_KEYS = [f"key-admin-{n}" for n in range(2, 7)]
 # The shop tests set up many products and codes; their own admins keep them
 # clear of the rate limit the other tests' admins share.
 SHOP_ADMIN_KEYS = [f"key-admin-{n}" for n in range(7, 13)]
+# The support tests read the audit log often; their admin keeps clear too.
+AUDIT_ADMIN_KEY = "key-admin-13"
+# Support staff: one for the support tests, the rest for the fuzzer.
+SUPPORT_KEYS = [f"key-support-{n}" for n in range(1, 7)]
 
 
 class _Users:
@@ -76,10 +80,18 @@ def engine(settings: Settings) -> Iterator[Engine]:
     reset(eng)
     seed(eng, SEED_EVENTS, SEED_SEATS, SEED_USERS)
     with eng.begin() as conn:
-        for key in [*EXTRA_ADMIN_KEYS, *SHOP_ADMIN_KEYS]:
+        for key in [*EXTRA_ADMIN_KEYS, *SHOP_ADMIN_KEYS, AUDIT_ADMIN_KEY]:
             conn.execute(
                 text("INSERT INTO users (name, api_key_hash, is_admin) VALUES ('Admin', :k, true)"),
                 {"k": hash_key(key)},
+            )
+        for n, key in enumerate(SUPPORT_KEYS, start=1):
+            conn.execute(
+                text(
+                    "INSERT INTO users (name, api_key_hash, is_admin, is_support) "
+                    "VALUES (:name, :k, false, true)"
+                ),
+                {"name": f"Support {n}", "k": hash_key(key)},
             )
     yield eng
     eng.dispose()

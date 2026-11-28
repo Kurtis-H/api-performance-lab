@@ -37,6 +37,7 @@ from app.db import (
     QueryCounter,
     Seat,
     SeatHold,
+    SupportAudit,
     User,
     current_counter,
     init_db,
@@ -45,9 +46,12 @@ from app.db import (
 )
 from app.keys import hash_key
 from app.ratelimit import RateLimiter
+from app.reference import new_reference, normalize, safe_target
 from app.schemas import (
     MAX_JSON_INT,
     ROW_LETTERS,
+    AuditEntryOut,
+    AuditPage,
     EventCreated,
     EventIn,
     EventOut,
@@ -69,6 +73,11 @@ from app.schemas import (
     SeatOut,
     SeatPage,
     SimpleEventIn,
+    SupportBuyer,
+    SupportBuyerOut,
+    SupportHoldOut,
+    SupportOrderOut,
+    SupportOrderSummary,
 )
 
 MAX_PAGE = 100
@@ -148,6 +157,7 @@ OrderId = Annotated[int, Path(ge=1, le=MAX_JSON_INT)]
 class AuthUser:
     id: int
     is_admin: bool
+    is_support: bool = False
 
 
 P = ParamSpec("P")
@@ -334,7 +344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # no connection is held while the request waits for its next thread.
         with make_session() as session:
             found = session.scalar(select(User).where(User.api_key_hash == hash_key(key)))
-            user = None if found is None else AuthUser(found.id, found.is_admin)
+            user = None if found is None else AuthUser(found.id, found.is_admin, found.is_support)
         if user is None:
             auth_failures.check(client)
             raise HTTPException(401, "Unknown API key")
@@ -351,6 +361,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def admin_user(user: Annotated[AuthUser, Depends(current_user)]) -> AuthUser:
         if not user.is_admin:
             raise HTTPException(403, "Admin only")
+        return user
+
+    def support_user(user: Annotated[AuthUser, Depends(current_user)]) -> AuthUser:
+        # Admins can use the console too; buyers can't. Support staff get
+        # nothing beyond it: every /admin route still answers them 403.
+        if not (user.is_support or user.is_admin):
+            raise HTTPException(403, "Support only")
         return user
 
     paging_dep = make_paging_dependency(enforce_limit=not settings.has("no_page_limit"))
@@ -586,6 +603,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             total_cents=priced.total_cents,
             discount_cents=priced.discount_cents,
             promo_code=promo.code if promo else None,
+            reference=new_reference(),
         )
         session.add(order)
         session.flush()
@@ -917,6 +935,186 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _order_products(session, [order.id])[order.id],
         )
 
+    # ------------------------------------------------------------ support console
+
+    SupportDep = Annotated[AuthUser, Depends(support_user)]
+    SUPPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
+        **AUTH_RESPONSES,
+        **NOT_FOUND,
+        403: {"model": Problem, "description": "Not support staff"},
+    }
+
+    def audit(session: Session, actor: AuthUser, action: str, target: str, found: bool) -> None:
+        """Record a lookup and commit it before the caller returns anything.
+
+        Committed here, so a miss (404) is kept too. If the row can't be
+        written, the request fails and no buyer data goes out.
+        """
+        if settings.has("unaudited_lookup"):
+            return
+        session.add(SupportAudit(actor_id=actor.id, action=action, target=target, found=found))
+        session.commit()
+
+    @app.get(
+        "/support/orders/{reference}",
+        response_model=SupportOrderOut,
+        responses=SUPPORT_RESPONSES,
+        tags=["support"],
+    )
+    @releases_connection
+    def support_find_order(
+        reference: Annotated[str, Path(min_length=1, max_length=40)],
+        staff: SupportDep,
+        session: SessionDep,
+    ) -> SupportOrderOut:
+        """Find any buyer's order by the reference they quote. Every lookup is audited."""
+        wanted = normalize(reference)
+        found = (
+            None
+            if wanted is None
+            else session.execute(
+                select(Order, User.name)
+                .join(User, User.id == Order.user_id)
+                .where(Order.reference == wanted)
+            ).first()
+        )
+        audit(session, staff, "order_lookup", wanted or safe_target(reference), found is not None)
+        if found is None:
+            raise HTTPException(404, "No order with that reference")
+        order, buyer_name = found
+        items = [
+            OrderItemOut(seat_id=i.seat_id, label=label, price_cents=i.price_cents)
+            for i, label in session.execute(
+                select(OrderItem, Seat.label)
+                .join(Seat, Seat.id == OrderItem.seat_id)
+                .where(OrderItem.order_id == order.id)
+                .order_by(OrderItem.id)
+            )
+        ]
+        out = _order_out(order, items, _order_products(session, [order.id])[order.id])
+        return SupportOrderOut(
+            **out.model_dump(), buyer=SupportBuyer(id=order.user_id, name=buyer_name)
+        )
+
+    @app.get(
+        "/support/buyers/{buyer_id}",
+        response_model=SupportBuyerOut,
+        responses=SUPPORT_RESPONSES,
+        tags=["support"],
+    )
+    @releases_connection
+    def support_find_buyer(
+        buyer_id: Annotated[int, Path(ge=1, le=MAX_ID)],
+        staff: SupportDep,
+        session: SessionDep,
+    ) -> SupportBuyerOut:
+        """A buyer's recent orders and current holds. Every lookup is audited.
+
+        Staff accounts (admins, support) answer 404: the console is for
+        helping buyers, not for looking up colleagues.
+        """
+        buyer = session.scalar(
+            select(User).where(
+                User.id == buyer_id, User.is_admin.is_(False), User.is_support.is_(False)
+            )
+        )
+        audit(session, staff, "buyer_lookup", str(buyer_id), buyer is not None)
+        if buyer is None:
+            raise HTTPException(404, "No buyer with that id")
+        seat_count = (
+            select(func.count())
+            .select_from(OrderItem)
+            .where(OrderItem.order_id == Order.id)
+            .scalar_subquery()
+        )
+        product_count = (
+            select(func.coalesce(func.sum(OrderProduct.quantity), 0))
+            .where(OrderProduct.order_id == Order.id)
+            .scalar_subquery()
+        )
+        orders = session.execute(
+            select(Order, seat_count, product_count)
+            .where(Order.user_id == buyer.id)
+            .order_by(Order.id.desc())
+            .limit(20)
+        ).all()
+        order_count = session.scalar(
+            select(func.count()).select_from(Order).where(Order.user_id == buyer.id)
+        )
+        holds = session.execute(
+            select(SeatHold, Event.name, Seat.label)
+            .join(Seat, Seat.id == SeatHold.seat_id)
+            .join(Event, Event.id == SeatHold.event_id)
+            .where(SeatHold.user_id == buyer.id, SeatHold.expires_at > func.now())
+            .order_by(SeatHold.event_id, Seat.id)
+        ).all()
+        return SupportBuyerOut(
+            id=buyer.id,
+            name=buyer.name,
+            order_count=order_count or 0,
+            orders=[
+                SupportOrderSummary(
+                    id=o.id,
+                    reference=o.reference,
+                    total_cents=o.total_cents,
+                    created_at=o.created_at,
+                    seat_count=seats,
+                    product_count=products,
+                    promo_code=o.promo_code,
+                )
+                for o, seats, products in orders
+            ],
+            holds=[
+                SupportHoldOut(
+                    event_id=h.event_id,
+                    event_name=event_name,
+                    seat_id=h.seat_id,
+                    label=label,
+                    expires_at=h.expires_at,
+                )
+                for h, event_name, label in holds
+            ],
+        )
+
+    @app.get(
+        "/admin/support-audit",
+        response_model=AuditPage,
+        responses={**AUTH_RESPONSES, 403: {"model": Problem, "description": "Not an admin"}},
+        tags=["admin"],
+    )
+    @releases_connection
+    def support_audit_log(
+        _admin: Annotated[AuthUser, Depends(admin_user)],
+        session: SessionDep,
+        actor_id: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+        limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = DEFAULT_PAGE,
+        offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
+    ) -> AuditPage:
+        """Every support lookup, newest first. Admins only: support can't read
+        (or tidy up) the record of their own lookups."""
+        query = select(SupportAudit, User.name).join(User, User.id == SupportAudit.actor_id)
+        if actor_id is not None:
+            query = query.where(SupportAudit.actor_id == actor_id)
+        rows = session.execute(
+            query.order_by(SupportAudit.id.desc()).limit(limit).offset(offset)
+        ).all()
+        return AuditPage(
+            items=[
+                AuditEntryOut(
+                    id=a.id,
+                    actor_id=a.actor_id,
+                    actor_name=name,
+                    action=a.action,
+                    target=a.target,
+                    found=a.found,
+                    created_at=a.created_at,
+                )
+                for a, name in rows
+            ],
+            limit=limit,
+            offset=offset,
+        )
+
     @app.post(
         "/admin/events",
         status_code=201,
@@ -1031,6 +1229,7 @@ def _order_out(
 ) -> OrderOut:
     return OrderOut(
         id=order.id,
+        reference=order.reference,
         total_cents=order.total_cents,
         created_at=order.created_at,
         items=items,

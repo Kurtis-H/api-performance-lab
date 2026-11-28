@@ -14,7 +14,7 @@ import schemathesis
 from hypothesis import HealthCheck, settings
 
 from app.seed import ADMIN_KEY, user_key
-from tests.api.conftest import EXTRA_ADMIN_KEYS
+from tests.api.conftest import EXTRA_ADMIN_KEYS, SUPPORT_KEYS
 
 
 @pytest.fixture(scope="session")
@@ -39,6 +39,7 @@ def filter_query(ctx, query) -> bool:
 # most of them into 429s. Users 60-99 are left alone by the other tests.
 _user_keys = itertools.cycle([user_key(n) for n in range(60, 100)])
 _admin_keys = itertools.cycle([ADMIN_KEY, *EXTRA_ADMIN_KEYS])
+_support_keys = itertools.cycle(SUPPORT_KEYS[1:])
 
 
 @schema.parametrize()
@@ -48,5 +49,10 @@ _admin_keys = itertools.cycle([ADMIN_KEY, *EXTRA_ADMIN_KEYS])
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
 )
 def test_api_matches_its_contract(case) -> None:
-    key = next(_admin_keys) if case.path.startswith("/admin") else next(_user_keys)
+    if case.path.startswith("/admin"):
+        key = next(_admin_keys)
+    elif case.path.startswith("/support"):
+        key = next(_support_keys)
+    else:
+        key = next(_user_keys)
     case.call_and_validate(headers={"X-API-Key": key})
