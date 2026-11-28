@@ -92,7 +92,11 @@ def check_add_ons(session: Session, user_id: int, lines: list[Line], seat_events
             select(Seat.event_id)
             .join(OrderItem, OrderItem.seat_id == Seat.id)
             .join(Order, Order.id == OrderItem.order_id)
-            .where(Order.user_id == user_id, Seat.event_id.in_(needed))
+            .where(
+                Order.user_id == user_id,
+                Order.cancelled_at.is_(None),
+                Seat.event_id.in_(needed),
+            )
             .distinct()
         )
     )

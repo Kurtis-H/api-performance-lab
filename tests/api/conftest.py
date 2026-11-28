@@ -35,6 +35,8 @@ EXTRA_ADMIN_KEYS = [f"key-admin-{n}" for n in range(2, 7)]
 SHOP_ADMIN_KEYS = [f"key-admin-{n}" for n in range(7, 13)]
 # The support tests read the audit log often; their admin keeps clear too.
 AUDIT_ADMIN_KEY = "key-admin-13"
+# The cancellation tests set up their own events, products and codes.
+CANCEL_ADMIN_KEY = "key-admin-14"
 # Support staff: one for the support tests, the rest for the fuzzer.
 SUPPORT_KEYS = [f"key-support-{n}" for n in range(1, 7)]
 
@@ -80,7 +82,7 @@ def engine(settings: Settings) -> Iterator[Engine]:
     reset(eng)
     seed(eng, SEED_EVENTS, SEED_SEATS, SEED_USERS)
     with eng.begin() as conn:
-        for key in [*EXTRA_ADMIN_KEYS, *SHOP_ADMIN_KEYS, AUDIT_ADMIN_KEY]:
+        for key in [*EXTRA_ADMIN_KEYS, *SHOP_ADMIN_KEYS, AUDIT_ADMIN_KEY, CANCEL_ADMIN_KEY]:
             conn.execute(
                 text("INSERT INTO users (name, api_key_hash, is_admin) VALUES ('Admin', :k, true)"),
                 {"k": hash_key(key)},

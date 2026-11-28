@@ -9,8 +9,8 @@ from collections import Counter as Tally
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, ParamSpec, TypeVar
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
@@ -20,7 +20,7 @@ from fastapi.security import APIKeyHeader
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy import exc as sa_exc
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
@@ -75,6 +75,7 @@ from app.schemas import (
     SimpleEventIn,
     SupportBuyer,
     SupportBuyerOut,
+    SupportCancelIn,
     SupportHoldOut,
     SupportOrderOut,
     SupportOrderSummary,
@@ -111,6 +112,7 @@ AUTH_THROTTLED = Counter(
 )
 BUYER_CAP_HIT = Counter("buyer_cap_refusals_total", "Orders refused by the per-buyer seat cap")
 PROMO_USES = Counter("promo_uses_total", "Orders placed with a promo code")
+REFUNDS = Counter("refunds_total", "Orders cancelled and refunded")
 HOLDS_PLACED = Counter("holds_placed_total", "Seat holds placed or replaced")
 HOLD_CONFLICTS = Counter(
     "hold_conflicts_total", "Holds and orders refused because another buyer held a seat"
@@ -619,20 +621,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             for line in lines
         )
+        # When the order's events start, for its cancellation deadline: one
+        # query, and none for an order of merch only.
+        event_ids = {s.event_id for s in seats} | {
+            line.product.event_id for line in lines if line.product.event_id is not None
+        }
+        starts = (
+            list(session.scalars(select(Event.starts_at).where(Event.id.in_(event_ids))))
+            if event_ids
+            else []
+        )
         session.commit()
         ORDERS_CREATED.inc()
         return _order_out(
             order,
-            [OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents) for s in seats],
-            [
-                OrderProductOut(
-                    product_id=line.product.id,
-                    name=line.product.name,
-                    quantity=line.quantity,
-                    price_cents=line.product.price_cents,
-                )
-                for line in lines
-            ],
+            OrderParts(
+                items=[
+                    OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents)
+                    for s in seats
+                ],
+                products=[
+                    OrderProductOut(
+                        product_id=line.product.id,
+                        name=line.product.name,
+                        quantity=line.quantity,
+                        price_cents=line.product.price_cents,
+                    )
+                    for line in lines
+                ],
+                starts=starts,
+            ),
         )
 
     @app.post(
@@ -887,24 +905,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 .offset(offset)
             ).scalars()
         )
-        items_by_order: dict[int, list[OrderItemOut]] = {o.id: [] for o in orders}
-        if orders:
-            # One query for every order's items, joined to their seats for the
-            # labels (no extra query per item).
-            for item, label in session.execute(
-                select(OrderItem, Seat.label)
-                .join(Seat, Seat.id == OrderItem.seat_id)
-                .where(OrderItem.order_id.in_(items_by_order))
-                .order_by(OrderItem.id)
-            ):
-                items_by_order[item.order_id].append(
-                    OrderItemOut(seat_id=item.seat_id, label=label, price_cents=item.price_cents)
-                )
-        products_by_order = _order_products(session, [o.id for o in orders])
+        parts = _load_order_parts(session, [o.id for o in orders])
         return OrderPage(
-            items=[_order_out(o, items_by_order[o.id], products_by_order[o.id]) for o in orders],
-            limit=limit,
-            offset=offset,
+            items=[_order_out(o, parts[o.id]) for o in orders], limit=limit, offset=offset
         )
 
     @app.get(
@@ -920,20 +923,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         order = session.scalar(select(Order).where(Order.id == order_id, Order.user_id == user.id))
         if order is None:
             raise HTTPException(404, "Order not found")
-        items = session.execute(
-            select(OrderItem, Seat.label)
-            .join(Seat, Seat.id == OrderItem.seat_id)
-            .where(OrderItem.order_id == order.id)
-            .order_by(OrderItem.id)
-        )
-        return _order_out(
-            order,
-            [
-                OrderItemOut(seat_id=i.seat_id, label=label, price_cents=i.price_cents)
-                for i, label in items
-            ],
-            _order_products(session, [order.id])[order.id],
-        )
+        return _order_out(order, _load_order_parts(session, [order.id])[order.id])
+
+    def cancel(session: Session, order: Order, *, enforce_deadline: bool) -> OrderParts:
+        """Cancel a paid order and refund it in full; the caller commits.
+
+        The order row must already be locked (unless double_refund is on).
+        Rows are then locked in the same order as placing an order (seats,
+        products, the promo code), so cancelling and buying can't deadlock.
+        Stock and promo uses change with one UPDATE each (stock = stock + n),
+        never read-then-write.
+        """
+        if order.cancelled_at is not None:
+            raise HTTPException(409, "This order is already cancelled")
+        parts = _load_order_parts(session, [order.id])[order.id]
+        deadline = parts.cancel_by
+        if enforce_deadline and deadline is not None and datetime.now(UTC) >= deadline:
+            raise HTTPException(
+                409, "Cancellations close 24 hours before the event. Contact support for help."
+            )
+        _check_no_orphan_add_ons(session, order, parts)
+        _refund_payment(settings)
+
+        seat_ids = sorted(item.seat_id for item in parts.items)
+        if seat_ids:
+            session.execute(
+                select(Seat.id).where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update()
+            )
+            session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="available"))
+        for line in sorted(parts.products, key=lambda line: line.product_id):
+            session.execute(
+                update(Product)
+                .where(Product.id == line.product_id, Product.stock.is_not(None))
+                .values(stock=Product.stock + line.quantity)
+            )
+        if order.promo_code is not None:
+            session.execute(
+                update(PromoCode)
+                .where(PromoCode.code == order.promo_code, PromoCode.uses > 0)
+                .values(uses=PromoCode.uses - 1)
+            )
+        order.cancelled_at = datetime.now(UTC)
+        order.refund_cents = order.total_cents
+        REFUNDS.inc()
+        return parts
+
+    def lock_order(session: Session, *conditions: Any) -> Order | None:
+        query = select(Order).where(*conditions)
+        if not settings.has("double_refund"):
+            # Fix: lock the order first. A second cancel waits here, then sees
+            # it cancelled. Problem double_refund: both read it as paid.
+            query = query.with_for_update()
+        return session.scalar(query)
+
+    @app.post(
+        "/orders/{order_id}/cancel",
+        response_model=OrderOut,
+        responses={
+            **AUTH_RESPONSES,
+            **NOT_FOUND,
+            409: {"model": Problem, "description": "Already cancelled, or too late to cancel"},
+        },
+        tags=["orders"],
+    )
+    @releases_connection
+    def cancel_order(order_id: OrderId, user: UserDep, session: SessionDep) -> OrderOut:
+        """Cancel your order for a full refund, up to 24 hours before its earliest event.
+
+        Its seats go back on sale, its products back in stock, and its promo
+        code use is given back. An order of merch only has no deadline.
+        """
+        order = lock_order(session, Order.id == order_id, Order.user_id == user.id)
+        if order is None:
+            raise HTTPException(404, "Order not found")
+        parts = cancel(session, order, enforce_deadline=True)
+        session.commit()
+        return _order_out(order, parts)
 
     # ------------------------------------------------------------ support console
 
@@ -944,7 +1009,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         403: {"model": Problem, "description": "Not support staff"},
     }
 
-    def audit(session: Session, actor: AuthUser, action: str, target: str, found: bool) -> None:
+    def audit(
+        session: Session,
+        actor: AuthUser,
+        action: str,
+        target: str,
+        found: bool,
+        *,
+        note: str | None = None,
+        commit: bool = True,
+    ) -> None:
         """Record a lookup and commit it before the caller returns anything.
 
         Committed here, so a miss (404) is kept too. If the row can't be
@@ -952,8 +1026,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         if settings.has("unaudited_lookup"):
             return
-        session.add(SupportAudit(actor_id=actor.id, action=action, target=target, found=found))
-        session.commit()
+        session.add(
+            SupportAudit(actor_id=actor.id, action=action, target=target, found=found, note=note)
+        )
+        if commit:
+            session.commit()
 
     @app.get(
         "/support/orders/{reference}",
@@ -982,18 +1059,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if found is None:
             raise HTTPException(404, "No order with that reference")
         order, buyer_name = found
-        items = [
-            OrderItemOut(seat_id=i.seat_id, label=label, price_cents=i.price_cents)
-            for i, label in session.execute(
-                select(OrderItem, Seat.label)
-                .join(Seat, Seat.id == OrderItem.seat_id)
-                .where(OrderItem.order_id == order.id)
-                .order_by(OrderItem.id)
-            )
-        ]
-        out = _order_out(order, items, _order_products(session, [order.id])[order.id])
+        out = _order_out(order, _load_order_parts(session, [order.id])[order.id])
         return SupportOrderOut(
             **out.model_dump(), buyer=SupportBuyer(id=order.user_id, name=buyer_name)
+        )
+
+    @app.post(
+        "/support/orders/{reference}/cancel",
+        response_model=SupportOrderOut,
+        responses={
+            **SUPPORT_RESPONSES,
+            **BAD_BODY,
+            409: {"model": Problem, "description": "Already cancelled, or it has add-ons"},
+        },
+        tags=["support"],
+    )
+    @releases_connection
+    def support_cancel_order(
+        reference: Annotated[str, Path(min_length=1, max_length=40)],
+        body: SupportCancelIn,
+        staff: SupportDep,
+        session: SessionDep,
+    ) -> SupportOrderOut:
+        """Cancel a buyer's order for them, with a reason.
+
+        Support may cancel after the 24-hour deadline, as a goodwill
+        exception; the reason and the outcome go in the audit log either way.
+        """
+        wanted = normalize(reference)
+        target = wanted or safe_target(reference)
+        reason = body.reason.strip()
+        order = None if wanted is None else lock_order(session, Order.reference == wanted)
+        try:
+            if order is None:
+                raise HTTPException(404, "No order with that reference")
+            parts = cancel(session, order, enforce_deadline=False)
+        except HTTPException as refused:
+            session.rollback()
+            audit(
+                session,
+                staff,
+                "order_cancel",
+                target,
+                order is not None,
+                note=f"{reason} (refused: {refused.detail})"[:200],
+            )
+            raise
+        # The cancellation and its audit row commit together.
+        audit(session, staff, "order_cancel", target, True, note=reason, commit=False)
+        session.commit()
+        buyer_name = session.scalar(select(User.name).where(User.id == order.user_id)) or ""
+        return SupportOrderOut(
+            **_order_out(order, parts).model_dump(),
+            buyer=SupportBuyer(id=order.user_id, name=buyer_name),
         )
 
     @app.get(
@@ -1061,6 +1179,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     seat_count=seats,
                     product_count=products,
                     promo_code=o.promo_code,
+                    status="cancelled" if o.cancelled_at else "paid",
                 )
                 for o, seats, products in orders
             ],
@@ -1107,6 +1226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     action=a.action,
                     target=a.target,
                     found=a.found,
+                    note=a.note,
                     created_at=a.created_at,
                 )
                 for a, name in rows
@@ -1224,33 +1344,69 @@ def _product_out(product: Product) -> ProductOut:
     )
 
 
-def _order_out(
-    order: Order, items: list[OrderItemOut], products: list[OrderProductOut]
-) -> OrderOut:
+CANCEL_WINDOW = timedelta(hours=24)
+
+
+@dataclass
+class OrderParts:
+    """What's in an order, and when its events start (for the cancel deadline)."""
+
+    items: list[OrderItemOut] = field(default_factory=list)
+    products: list[OrderProductOut] = field(default_factory=list)
+    starts: list[datetime] = field(default_factory=list)
+
+    @property
+    def cancel_by(self) -> datetime | None:
+        return min(self.starts) - CANCEL_WINDOW if self.starts else None
+
+
+def _order_out(order: Order, parts: OrderParts) -> OrderOut:
     return OrderOut(
         id=order.id,
         reference=order.reference,
         total_cents=order.total_cents,
         created_at=order.created_at,
-        items=items,
-        products=products,
+        items=parts.items,
+        products=parts.products,
         discount_cents=order.discount_cents,
         promo_code=order.promo_code,
+        status="cancelled" if order.cancelled_at else "paid",
+        cancel_by=parts.cancel_by,
+        cancelled_at=order.cancelled_at,
+        refund_cents=order.refund_cents,
     )
 
 
-def _order_products(session: Session, order_ids: list[int]) -> dict[int, list[OrderProductOut]]:
-    """Every order's product lines, in one query."""
-    lines: dict[int, list[OrderProductOut]] = {order_id: [] for order_id in order_ids}
+def _load_order_parts(session: Session, order_ids: list[int]) -> dict[int, OrderParts]:
+    """Every order's seats and products, with their events' start times.
+
+    Two queries however many orders and items (no query per item), each
+    joined to the events for the start times.
+    """
+    parts = {order_id: OrderParts() for order_id in order_ids}
     if not order_ids:
-        return lines
-    for line, name in session.execute(
-        select(OrderProduct, Product.name)
+        return parts
+    for item, label, starts_at in session.execute(
+        select(OrderItem, Seat.label, Event.starts_at)
+        .join(Seat, Seat.id == OrderItem.seat_id)
+        .join(Event, Event.id == Seat.event_id)
+        .where(OrderItem.order_id.in_(order_ids))
+        .order_by(OrderItem.id)
+    ):
+        part = parts[item.order_id]
+        part.items.append(
+            OrderItemOut(seat_id=item.seat_id, label=label, price_cents=item.price_cents)
+        )
+        part.starts.append(starts_at)
+    for line, name, starts_at in session.execute(
+        select(OrderProduct, Product.name, Event.starts_at)
         .join(Product, Product.id == OrderProduct.product_id)
+        .outerjoin(Event, Event.id == Product.event_id)
         .where(OrderProduct.order_id.in_(order_ids))
         .order_by(OrderProduct.id)
     ):
-        lines[line.order_id].append(
+        part = parts[line.order_id]
+        part.products.append(
             OrderProductOut(
                 product_id=line.product_id,
                 name=name,
@@ -1258,7 +1414,57 @@ def _order_products(session: Session, order_ids: list[int]) -> dict[int, list[Or
                 price_cents=line.price_cents,
             )
         )
-    return lines
+        if starts_at is not None:
+            part.starts.append(starts_at)
+    return parts
+
+
+def _check_no_orphan_add_ons(session: Session, order: Order, parts: OrderParts) -> None:
+    """Cancelling someone's only seats at an event would leave their parking or
+    drinks for it, bought in another order, with no ticket. Refuse, and say
+    which order to cancel first."""
+    if not parts.items:
+        return
+
+    def active_others(o: Any) -> Any:
+        return (o.user_id == order.user_id) & o.cancelled_at.is_(None) & (o.id != order.id)
+
+    other_orders = active_others(Order)
+    # Its own alias, so it isn't tied to the outer query's order.
+    seat_order = aliased(Order)
+    seat_elsewhere = (
+        select(OrderItem.id)
+        .join(seat_order, seat_order.id == OrderItem.order_id)
+        .join(Seat, Seat.id == OrderItem.seat_id)
+        .where(active_others(seat_order), Seat.event_id == Product.event_id)
+        .exists()
+    )
+    events_here = (
+        select(Seat.event_id)
+        .join(OrderItem, OrderItem.seat_id == Seat.id)
+        .where(OrderItem.order_id == order.id)
+    )
+    blocking = session.execute(
+        select(Order.reference, Event.name)
+        .join(OrderProduct, OrderProduct.order_id == Order.id)
+        .join(Product, Product.id == OrderProduct.product_id)
+        .join(Event, Event.id == Product.event_id)
+        .where(other_orders, Product.event_id.in_(events_here), ~seat_elsewhere)
+        .limit(1)
+    ).first()
+    if blocking is not None:
+        reference, event_name = blocking
+        raise HTTPException(
+            409,
+            f"Order {reference} has add-ons for {event_name}, which need a seat. "
+            "Cancel that order first.",
+        )
+
+
+def _refund_payment(settings: Settings) -> None:
+    """Stand-in for a refund through the payment provider."""
+    if settings.payment_delay_ms:
+        time.sleep(settings.payment_delay_ms / 1000)
 
 
 def _check_holds(session: Session, user: AuthUser, seat_ids: list[int]) -> None:
@@ -1298,7 +1504,11 @@ def _check_buyer_cap(session: Session, user: AuthUser, seats: list[Seat], cap: i
         select(Seat.event_id, func.count())
         .join(OrderItem, OrderItem.seat_id == Seat.id)
         .join(Order, Order.id == OrderItem.order_id)
-        .where(Order.user_id == user.id, Seat.event_id.in_(list(wanted)))
+        .where(
+            Order.user_id == user.id,
+            Order.cancelled_at.is_(None),
+            Seat.event_id.in_(list(wanted)),
+        )
         .group_by(Seat.event_id)
     )
     held = {event: count for event, count in rows}
