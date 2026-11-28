@@ -196,7 +196,7 @@ The rules, each with a test:
 * **No deadlocks.** Cancelling locks rows in the same order as buying (the order, then seats, products and the promo code).
 * **Support cancels are audited, refused ones too.** A refused cancel is recorded with the reason and why it was refused. Reasons must be plain text: the fuzzer found that a NUL byte in a reason made the audit insert fail with a 500.
 
-Showing the deadline costs nothing extra on reads: the queries that load an order's seats and products also join their events. Placing an order makes one more query (8 to 9) to look up its events' start times; an order of merch only makes none.
+Showing the deadline costs no extra queries. The queries that load an order's seats and products join their events, and placing an order gets the start times from the query that locks the seats (`FOR UPDATE OF seats`, so the events aren't locked). A first version made one more query per order, and the k6 query budget for `POST /orders` failed it in CI. The one case that still needs its own query is an order of add-ons for an event where the buyer's seats are in an earlier order.
 
 ## Support console
 

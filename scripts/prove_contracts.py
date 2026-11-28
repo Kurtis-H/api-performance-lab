@@ -55,8 +55,11 @@ CASES = [
         [
             (
                 "app/main.py",
-                'HTTPException(404, "Order not found")',
-                'HTTPException(403, "Order not found")',
+                # GET /orders/{id}, not the cancel endpoint's copy of the line.
+                "Order.user_id == user.id))\n        if order is None:\n"
+                '            raise HTTPException(404, "Order not found")',
+                "Order.user_id == user.id))\n        if order is None:\n"
+                '            raise HTTPException(403, "Order not found")',
             )
         ],
     ),

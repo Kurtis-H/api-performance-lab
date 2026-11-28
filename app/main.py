@@ -558,10 +558,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, "The same seat is listed twice")
 
         seats: list[Seat] = []
+        # When each event starts, for the order's cancellation deadline. It
+        # comes with the seats (a join, not a query of its own).
+        starts: dict[int, datetime] = {}
+        with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
         if seat_ids and settings.has("race"):
             # Problem: race. Read without locking, check, do slow work, then
             # write unconditionally. Two buyers can both pass the check.
-            seats = list(session.execute(select(Seat).where(Seat.id.in_(seat_ids))).scalars())
+            rows = session.execute(with_start.where(Seat.id.in_(seat_ids))).all()
+            seats = [seat for seat, _ in rows]
+            starts = {seat.event_id: start for seat, start in rows}
             _check_seats(seats, seat_ids)
             _check_holds(session, user, seat_ids)
             _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
@@ -569,11 +575,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Fix: lock the rows (in id order, so overlapping orders can't
             # deadlock) before checking them. A second buyer waits here and then
             # sees the seat as sold.
-            seats = list(
-                session.execute(
-                    select(Seat).where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update()
-                ).scalars()
-            )
+            # Only the seats are locked (OF seats), not their event.
+            rows = session.execute(
+                with_start.where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update(of=Seat)
+            ).all()
+            seats = [seat for seat, _ in rows]
+            starts = {seat.event_id: start for seat, start in rows}
             _check_seats(seats, seat_ids)
             # After the lock, in its own statement: see _check_holds.
             _check_holds(session, user, seat_ids)
@@ -621,16 +628,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             for line in lines
         )
-        # When the order's events start, for its cancellation deadline: one
-        # query, and none for an order of merch only.
-        event_ids = {s.event_id for s in seats} | {
+        # Add-ons for an event the buyer has seats at from an earlier order: the
+        # one case that needs its own query for a start time.
+        missing = {
             line.product.event_id for line in lines if line.product.event_id is not None
-        }
-        starts = (
-            list(session.scalars(select(Event.starts_at).where(Event.id.in_(event_ids))))
-            if event_ids
-            else []
-        )
+        } - starts.keys()
+        if missing:
+            for event_id, start in session.execute(
+                select(Event.id, Event.starts_at).where(Event.id.in_(missing))
+            ):
+                starts[event_id] = start
         session.commit()
         ORDERS_CREATED.inc()
         return _order_out(
@@ -649,7 +656,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                     for line in lines
                 ],
-                starts=starts,
+                starts=list(starts.values()),
             ),
         )
 
