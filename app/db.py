@@ -79,6 +79,9 @@ class Order(Base):
     # What the buyer quotes to support, such as BK-7Q4M-2X9C (app/reference.py).
     reference: Mapped[str] = mapped_column(String(12), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set when the order is cancelled; a cancelled order is refunded in full.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class Product(Base):
@@ -171,6 +174,8 @@ class SupportAudit(Base):
     action: Mapped[str] = mapped_column(String(20))
     target: Mapped[str] = mapped_column(String(40))
     found: Mapped[bool] = mapped_column(Boolean)
+    # Why, for actions that change something (a cancellation's reason).
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -340,6 +345,20 @@ def _add_support(engine: Engine) -> None:
         )
 
 
+def _add_cancellations(engine: Engine) -> None:
+    """Migrate a database from before cancellations: orders can be cancelled
+    and refunded, and audit rows can say why."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE orders "
+                "ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ, "
+                "ADD COLUMN IF NOT EXISTS refund_cents INTEGER NOT NULL DEFAULT 0"
+            )
+        )
+        conn.execute(text("ALTER TABLE support_audit ADD COLUMN IF NOT EXISTS note VARCHAR(200)"))
+
+
 def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     """Create tables, run the in-place migrations, then add or drop the seat index."""
     Base.metadata.create_all(engine)
@@ -347,6 +366,7 @@ def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     _add_seat_layout(engine)
     _add_order_discounts(engine)
     _add_support(engine)
+    _add_cancellations(engine)
     with engine.begin() as conn:
         if with_seat_index:
             conn.execute(

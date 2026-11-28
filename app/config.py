@@ -24,6 +24,7 @@ KNOWN_BUGS: dict[str, str] = {
     "oversell": "Product stock is checked without a lock, so the last one sells many times",
     "promo_race": "Promo uses are checked without a lock, so a one-use code is used many times",
     "unaudited_lookup": "Support lookups skip the audit log, so no one can see who looked at what",
+    "double_refund": "Cancelling doesn't lock the order, so two cancels at once refund it twice",
 }
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/booking"

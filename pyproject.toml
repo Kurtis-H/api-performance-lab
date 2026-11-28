@@ -48,6 +48,7 @@ markers = [
     "catches_oversell: fails when PERF_BUGS includes oversell",
     "catches_promo_race: fails when PERF_BUGS includes promo_race",
     "catches_unaudited_lookup: fails when PERF_BUGS includes unaudited_lookup",
+    "catches_double_refund: fails when PERF_BUGS includes double_refund",
 ]
 filterwarnings = ["ignore::DeprecationWarning:schemathesis.*"]
 

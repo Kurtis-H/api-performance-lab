@@ -13,7 +13,7 @@ import pytest
 import schemathesis
 from hypothesis import HealthCheck, settings
 
-from app.seed import ADMIN_KEY, user_key
+from app.seed import user_key
 from tests.api.conftest import EXTRA_ADMIN_KEYS, SUPPORT_KEYS
 
 
@@ -38,7 +38,9 @@ def filter_query(ctx, query) -> bool:
 # Spread generated requests over many keys so the rate limiter doesn't turn
 # most of them into 429s. Users 60-99 are left alone by the other tests.
 _user_keys = itertools.cycle([user_key(n) for n in range(60, 100)])
-_admin_keys = itertools.cycle([ADMIN_KEY, *EXTRA_ADMIN_KEYS])
+# Not ADMIN_KEY: the new_event fixture and the layout tests lean on it, and
+# fuzzing every admin route with it as well can push it past the rate limit.
+_admin_keys = itertools.cycle(EXTRA_ADMIN_KEYS)
 _support_keys = itertools.cycle(SUPPORT_KEYS[1:])
 
 

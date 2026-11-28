@@ -53,7 +53,13 @@ def test_a_hold_takes_seats_off_sale_for_everyone_else(
     assert seat_ids(client, event_id, "available") == seats[2:]
     assert seat_ids(client, event_id, "held") == seats[:2]
     assert available(client, event_id) == 2
-    listed = client.get("/events", params={"limit": 100}).json()["items"]
+    # Every page, newest last: other tests create events too.
+    listed = []
+    while not listed or len(listed) % 100 == 0:
+        page = client.get("/events", params={"limit": 100, "offset": len(listed)}).json()
+        if not page["items"]:
+            break
+        listed += page["items"]
     assert next(e for e in listed if e["id"] == event_id)["available_seats"] == 2
 
     # A rival can neither buy nor hold them.

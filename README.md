@@ -25,8 +25,9 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [Overselling the last item](docs/problems/oversell.md) | `oversell` | 10 to 15 of 30 buyers get the last shirt; stock still reads 0 | 30-buyer contention test (pytest) |
 | [One-use code used many times](docs/problems/promo-race.md) | `promo_race` | a single-use code is used up to 20 times; its counter still reads 1 | 20-buyer contention test (pytest) |
 | [Unaudited support lookups](docs/problems/unaudited-lookup.md) | `unaudited_lookup` | support can read any buyer's orders and leave no record; every response still looks right | audit-log test (pytest) |
+| [Double refund](docs/problems/double-refund.md) | `double_refund` | 10 cancels at once all succeed: 10 refunds, and 40 shirts back in stock for an order of 4 | 10-cancel contention test (pytest) |
 
-Seven of the ten don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Eight of the eleven don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -176,6 +177,26 @@ Demo codes in the seed data: `WELCOME10` (10% off everything), `SEATS20` (20% of
 An order of seats alone costs no extra queries: the product and promo lookups only run when an order has them. Rows are locked in one order everywhere (seats, the buyer, products, then the promo code), so orders and holds can't deadlock.
 
 **The fuzzer found two crashes on the first run.** Product and event ids are 32-bit in Postgres, but the request schema allowed up to 2^53, so a large id made the database fail (500) instead of answering 404. Schemathesis generated exactly that id within seconds.
+
+## Cancel and refund
+
+A buyer can cancel an order for a full refund until 24 hours before its earliest event. An order of merch only has no deadline. Each order shows its deadline as `cancel_by`, and its `status`, `cancelled_at` and `refund_cents`.
+
+| Request | What it does |
+|---|---|
+| `POST /orders/{id}/cancel` | Cancel your own order |
+| `POST /support/orders/{reference}/cancel` `{"reason": "..."}` | Support cancels for a buyer, with a reason kept in the audit log. Support may cancel after the deadline, as a goodwill exception |
+
+The rules, each with a test:
+
+* **Everything comes back.** The seats go back on sale, products back in stock (unlimited stock stays unlimited), and a promo code's use is given back, so a single-use code can be used again.
+* **Once.** A second cancel answers 409. Ten cancels at the same instant give one refund: the order row is locked first, and stock and promo counts change with one `UPDATE ... SET stock = stock + n` each, never read-then-write.
+* **Cancelled orders stop counting.** They no longer count toward the 10-seat limit, and their seats no longer let a buyer buy parking or drinks for that event.
+* **Add-ons can't be stranded.** If a buyer's only seats at an event are in the order being cancelled, but their parking for it is in another order, the cancel is refused with the other order's reference: "Cancel that order first."
+* **No deadlocks.** Cancelling locks rows in the same order as buying (the order, then seats, products and the promo code).
+* **Support cancels are audited, refused ones too.** A refused cancel is recorded with the reason and why it was refused. Reasons must be plain text: the fuzzer found that a NUL byte in a reason made the audit insert fail with a 500.
+
+Showing the deadline costs no extra queries. The queries that load an order's seats and products join their events, and placing an order gets the start times from the query that locks the seats (`FOR UPDATE OF seats`, so the events aren't locked). A first version made one more query per order, and the k6 query budget for `POST /orders` failed it in CI. The one case that still needs its own query is an order of add-ons for an event where the buyer's seats are in an earlier order.
 
 ## Support console
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -204,6 +204,14 @@ class OrderOut(BaseModel):
     products: list[OrderProductOut] = Field(default_factory=list)
     discount_cents: int = 0
     promo_code: str | None = None
+    status: Literal["paid", "cancelled"] = "paid"
+    cancel_by: datetime | None = Field(
+        default=None,
+        description="Cancel before this for a full refund: 24 hours before the order's "
+        "earliest event. Null when there's no deadline (merch only).",
+    )
+    cancelled_at: datetime | None = None
+    refund_cents: int = Field(default=0, description="Refunded on cancelling: the full total.")
 
 
 class OrderPage(BaseModel):
@@ -213,6 +221,17 @@ class OrderPage(BaseModel):
 
 
 # ------------------------------------------------------------- support console
+
+
+class SupportCancelIn(StrictModel):
+    reason: str = Field(
+        min_length=3,
+        max_length=200,
+        # Text only: a NUL byte can't be stored (the fuzzer found that one).
+        pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$",
+        description="Why support is cancelling, such as what the buyer asked for. Kept in the "
+        "audit log.",
+    )
 
 
 class SupportBuyer(BaseModel):
@@ -234,6 +253,7 @@ class SupportOrderSummary(BaseModel):
     seat_count: int
     product_count: int = Field(description="Units of products, not lines.")
     promo_code: str | None
+    status: Literal["paid", "cancelled"]
 
 
 class SupportHoldOut(BaseModel):
@@ -259,6 +279,7 @@ class AuditEntryOut(BaseModel):
     action: str = Field(description='"order_lookup" or "buyer_lookup".')
     target: str = Field(description="What was looked up: a reference or a buyer id.")
     found: bool
+    note: str | None = Field(description="Why, for a cancellation: the reason support gave.")
     created_at: datetime
 
 
