@@ -423,13 +423,11 @@ def create_app(
             )
         return user
 
-    def optional_user(request: Request) -> AuthUser | None:
-        """The buyer if a key was sent (a wrong key is still 401), else None.
-
-        Reads the header itself rather than through api_key_header, so the
-        route's OpenAPI security can say the key is optional (openapi_extra).
-        """
-        key = request.headers.get("x-api-key")
+    def optional_user(
+        request: Request,
+        key: Annotated[str | None, Depends(api_key_header)],
+    ) -> AuthUser | None:
+        """The buyer if a key was sent (a wrong key is still 401), else None."""
         return current_user(request, key) if key else None
 
     def _require_flag(name: str, user: AuthUser) -> None:
@@ -882,8 +880,6 @@ def create_app(
         "/flags",
         responses={401: {"model": Problem, "description": "Unknown API key"}},
         tags=["flags"],
-        # The key is optional here: no key gets the answer for any visitor.
-        openapi_extra={"security": [{}, {"APIKeyHeader": []}]},
     )
     def my_flags(
         user: Annotated[AuthUser | None, Depends(optional_user)],
@@ -1516,6 +1512,17 @@ def create_app(
         )
         session.commit()
         return EventCreated(id=event.id, seats=len(layout))
+
+    # GET /flags takes an optional key: FastAPI documents every security
+    # dependency as required, so say "no key, or the key" here ({} is none).
+    generate_openapi = app.openapi
+
+    def openapi_with_optional_key() -> dict[str, Any]:
+        schema = generate_openapi()
+        schema["paths"]["/flags"]["get"]["security"] = [{}, {"APIKeyHeader": []}]
+        return schema
+
+    app.openapi = openapi_with_optional_key  # type: ignore[method-assign]
 
     return app
 
