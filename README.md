@@ -225,6 +225,8 @@ A penetration test of this API and booking-web is written up in [booking-pentest
 | Failed sign-ins were never throttled (BP-03) | After 30 wrong keys in a minute from one address, every key from it gets `429` with `Retry-After`. It's checked before the lookup, so a right guess can't be told apart while blocked | `AUTH_FAILURES_PER_MINUTE` (0 turns it off) |
 | Keys were stored in plain text (BP-06) | Only SHA-256 hashes are stored. An existing database is migrated in place at startup | |
 | Authenticated responses could be cached (BP-08) | `Cache-Control: no-store` on every response to a request with a key | |
+| Seat holds could be renewed forever (BP-09) | However often a buyer renews, their holds on one event end 20 minutes after their first hold. Then holding seats for that event is refused (`409` with `Retry-After`) for a 10-minute cooling-off, though they can still buy. Releasing doesn't reset the clock | `HOLD_MAX_SECONDS`, `HOLD_COOLDOWN_SECONDS` (0 turns it off) |
+| Promo codes could be guessed without limit (BP-10) | After 5 refused codes (unknown, expired or used up) in 10 minutes, every code from that buyer gets `429` with `Retry-After`. It's checked before the lookup, so a right guess can't be told apart while blocked. Codes that work don't count | `PROMO_FAILURES_PER_WINDOW`, `PROMO_FAILURE_WINDOW_SECONDS` |
 
 Accepted for the lab, with the reasons in the report: predictable seed keys (BP-01), no limit on anonymous reads (BP-04, which the load tests need), and the public `/metrics` and `X-DB-Queries` (BP-05, which the performance gates read).
 

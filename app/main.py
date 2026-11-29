@@ -4,6 +4,7 @@ Search this file for ``settings.has(`` to see each problem next to its fix.
 """
 
 import functools
+import math
 import time
 from collections import Counter as Tally
 from collections import deque
@@ -113,6 +114,10 @@ AUTH_THROTTLED = Counter(
 BUYER_CAP_HIT = Counter("buyer_cap_refusals_total", "Orders refused by the per-buyer seat cap")
 PROMO_USES = Counter("promo_uses_total", "Orders placed with a promo code")
 REFUNDS = Counter("refunds_total", "Orders cancelled and refunded")
+HOLD_LIMIT_HIT = Counter("hold_limit_refusals_total", "Holds refused by the hold time limit")
+PROMO_GUESSES_BLOCKED = Counter(
+    "promo_guesses_blocked_total", "Promo codes refused because too many were tried"
+)
 HOLDS_PLACED = Counter("holds_placed_total", "Seat holds placed or replaced")
 HOLD_CONFLICTS = Counter(
     "hold_conflicts_total", "Holds and orders refused because another buyer held a seat"
@@ -232,6 +237,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     limiter = RateLimiter(settings.rate_limit_per_minute)
     # Failed authentications, counted per client address (pentest BP-03).
     auth_failures = RateLimiter(settings.auth_failures_per_minute)
+    promo_failures = RateLimiter(
+        settings.promo_failures_per_window, window_seconds=settings.promo_failure_window_seconds
+    )
     stats_cache: TTLCache[EventStats] = TTLCache(
         settings.stats_ttl_seconds, single_flight=not settings.has("cache_stampede")
     )
@@ -364,6 +372,72 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not user.is_admin:
             raise HTTPException(403, "Admin only")
         return user
+
+    def _hold_window(session: Session, user: AuthUser, event_id: int) -> datetime | None:
+        """The latest a hold of this buyer's on this event may last (pentest BP-09).
+
+        The window starts at their first hold and lasts hold_max_seconds,
+        however often they renew; then they can't hold seats for this event
+        until the cooling-off time has passed too, when a new window starts.
+        The buyer's row is already locked (by the buyer cap), so two of their
+        requests can't both start a window. None when the limit is off.
+        """
+        if not settings.hold_max_seconds:
+            return None
+        started, now = session.execute(
+            text(
+                "INSERT INTO hold_windows (user_id, event_id, started_at) "
+                "VALUES (:user, :event, now()) "
+                "ON CONFLICT (user_id, event_id) DO UPDATE SET started_at = CASE "
+                "  WHEN hold_windows.started_at + make_interval(secs => :max + :cool) <= now() "
+                "  THEN now() ELSE hold_windows.started_at END "
+                "RETURNING started_at, now()"
+            ),
+            {
+                "user": user.id,
+                "event": event_id,
+                "max": settings.hold_max_seconds,
+                "cool": settings.hold_cooldown_seconds,
+            },
+        ).one()
+        ends = started + timedelta(seconds=settings.hold_max_seconds)
+        if now >= ends:
+            HOLD_LIMIT_HIT.inc()
+            again = ends + timedelta(seconds=settings.hold_cooldown_seconds)
+            wait = (again - now).total_seconds()
+            minutes = settings.hold_max_seconds // 60
+            raise HTTPException(
+                409,
+                f"You've held seats for this event for {minutes} minutes. Buy them now, "
+                f"or hold seats again in {max(1, math.ceil(wait / 60))} minutes.",
+                headers={"Retry-After": RateLimiter.retry_after_header(wait)},
+            )
+        return ends
+
+    def _promo_allowed(user: AuthUser, code: str | None) -> None:
+        """Refuse every promo code for a while once a buyer has had too many
+        refused (pentest BP-10). Checked before the code is looked up, so a
+        correct guess after the limit isn't confirmed."""
+        if code is None:
+            return
+        blocked = promo_failures.peek(str(user.id))
+        if blocked is not None:
+            PROMO_GUESSES_BLOCKED.inc()
+            raise HTTPException(
+                429,
+                "Too many promo codes tried. Please wait before trying another.",
+                headers={"Retry-After": RateLimiter.retry_after_header(blocked)},
+            )
+
+    def _find_promo(session: Session, user: AuthUser, code: str | None, *, lock: bool) -> Any:
+        _promo_allowed(user, code)
+        try:
+            return shop.find_promo(session, code, lock=lock)
+        except HTTPException as refused:
+            # Unknown, expired or used up: each one counts toward the limit.
+            if refused.status_code == 409:
+                promo_failures.check(str(user.id))
+            raise
 
     def support_user(user: Annotated[AuthUser, Depends(current_user)]) -> AuthUser:
         # Admins can use the console too; buyers can't. Support staff get
@@ -591,7 +665,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # exist to prove the race tests catch it).
         lines = shop.load_products(session, body.products, lock=not settings.has("oversell"))
         shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
-        promo = shop.find_promo(session, body.promo_code, lock=not settings.has("promo_race"))
+        promo = _find_promo(session, user, body.promo_code, lock=not settings.has("promo_race"))
         priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
 
         _charge_payment(settings)
@@ -687,7 +761,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, "One or more seats do not exist")
         lines = shop.load_products(session, body.products, lock=False)
         shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
-        promo = shop.find_promo(session, body.promo_code, lock=False)
+        promo = _find_promo(session, user, body.promo_code, lock=False)
         priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
         return Quote(
             seats_cents=priced.seats_cents,
@@ -829,6 +903,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _check_seats(seats, seat_ids)
             _check_holds(session, user, seat_ids)
         _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
+        hold_until = _hold_window(session, user, event_id)
         # Any hold rows left on these seats are expired or ours.
         session.execute(
             delete(SeatHold).where(
@@ -840,10 +915,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             text(
                 "INSERT INTO seat_holds (seat_id, event_id, user_id, expires_at) "
                 "SELECT unnest(CAST(:ids AS bigint[])), :event, :user, "
-                "       now() + make_interval(secs => :secs) "
+                "       LEAST(now() + make_interval(secs => :secs), "
+                "             COALESCE(CAST(:until AS timestamptz), 'infinity')) "
                 "RETURNING expires_at"
             ),
-            {"ids": seat_ids, "event": event_id, "user": user.id, "secs": settings.hold_seconds},
+            {
+                "ids": seat_ids,
+                "event": event_id,
+                "user": user.id,
+                "secs": settings.hold_seconds,
+                "until": hold_until,
+            },
         ).first()
         session.commit()
         HOLDS_PLACED.inc()

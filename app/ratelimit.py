@@ -9,9 +9,17 @@ from collections.abc import Callable
 
 
 class RateLimiter:
-    def __init__(self, per_minute: int, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        per_minute: int,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        window_seconds: float = 60.0,
+    ) -> None:
+        """At most `per_minute` at once, refilled evenly over `window_seconds`
+        (a minute unless set, so the name holds for the default)."""
         self.capacity = per_minute
-        self.refill_per_second = per_minute / 60.0
+        self.refill_per_second = per_minute / window_seconds
         self._clock = clock
         self._buckets: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
