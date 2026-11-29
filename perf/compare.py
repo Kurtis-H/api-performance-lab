@@ -2,13 +2,15 @@
 
     python -m perf.compare results/load.json --baseline perf/baseline.json
     python -m perf.compare results/load.json --baseline perf/baseline.json --update
+    python -m perf.compare run1.json run2.json ... --baseline perf/baseline.json --merge
 
 Rules, per endpoint:
   * queries: any increase in the max SQL statements per request fails. Query
     counts don't depend on machine speed, so this gate has no noise.
   * p95 latency: fails when above baseline * (1 + tolerance) + slack_ms.
     CI machines vary, so this gate is deliberately loose. Endpoints with
-    fewer than MIN_REQUESTS_FOR_LATENCY requests are reported, not judged.
+    fewer than MIN_REQUESTS_FOR_LATENCY requests in the baseline are
+    reported, not judged.
   * error rate (whole run): fails when it rises more than 1 point.
   * coverage: an endpoint in the run but not in the baseline fails, so a new
     endpoint can't go ungated. Save a new baseline with --update.
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,8 +29,11 @@ from typing import Any
 DEFAULT_TOLERANCE = 1.0  # p95 may double...
 DEFAULT_SLACK_MS = 25.0  # ...plus this, so tiny numbers don't trip on noise
 # A p95 from a few hundred requests rests on a handful of slow ones, so it
-# moves a lot between identical runs. Below this many requests in either run,
-# p95 is reported but not judged; query counts are judged at any size.
+# moves a lot between identical runs. An endpoint with fewer than this many
+# requests in the *baseline* has its p95 reported but not judged. The baseline
+# decides, not this run: a slow build completes fewer requests, so judging by
+# this run's count would excuse exactly the regression the gate is for (CI's
+# missing-index proof caught that). Query counts are judged at any size.
 MIN_REQUESTS_FOR_LATENCY = 500
 ERROR_RATE_SLACK = 0.01
 
@@ -67,6 +73,28 @@ def extract(k6_summary: dict[str, Any]) -> dict[str, Any]:
     return {"endpoints": endpoints, "error_rate": round(float(failed.get("rate", 0.0)), 4)}
 
 
+def merge(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One baseline from several runs' baselines: the median of each number.
+
+    p95 latency on shared CI runners varies about 4x from run to run, so a
+    baseline from one run is only as good as that runner's luck: a fast one
+    makes every later run look like a regression. The median of several runs
+    is a typical runner. Query counts don't vary; the highest is kept.
+    """
+    names = sorted(set().union(*(r["endpoints"] for r in runs)))
+    endpoints: dict[str, dict[str, float]] = {}
+    for name in names:
+        seen = [r["endpoints"][name] for r in runs if name in r["endpoints"]]
+        endpoints[name] = {
+            "p50_ms": round(statistics.median(e["p50_ms"] for e in seen), 2),
+            "p95_ms": round(statistics.median(e["p95_ms"] for e in seen), 2),
+            "queries_max": max(e["queries_max"] for e in seen),
+            "requests": round(statistics.median(e["requests"] for e in seen), 1),
+        }
+    error_rate = round(statistics.median(r["error_rate"] for r in runs), 4)
+    return {"endpoints": endpoints, "error_rate": error_rate, "runs": len(runs)}
+
+
 def compare(
     current: dict[str, Any],
     baseline: dict[str, Any],
@@ -92,7 +120,7 @@ def compare(
             )
         )
         p95_limit = round(base["p95_ms"] * (1 + tolerance) + slack_ms, 1)
-        enough = min(base.get("requests", 0), now["requests"]) >= MIN_REQUESTS_FOR_LATENCY
+        enough = base.get("requests", 0) >= MIN_REQUESTS_FOR_LATENCY
         findings.append(
             Finding(
                 name,
@@ -153,7 +181,17 @@ def to_markdown(findings: list[Finding]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("summary", type=Path, help="k6 summary JSON (results/load.json)")
+    parser.add_argument(
+        "summary",
+        type=Path,
+        nargs="+",
+        help="k6 summary JSON (results/load.json); with --merge, several runs' baselines",
+    )
+    parser.add_argument(
+        "--merge",
+        action="store_true",
+        help="save the median of these runs' baselines as the baseline",
+    )
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--update", action="store_true", help="save this run as the baseline")
     parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
@@ -161,7 +199,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", type=Path, help="also write the table here")
     args = parser.parse_args(argv)
 
-    current = extract(json.loads(args.summary.read_text()))
+    if args.merge:
+        merged = merge([json.loads(p.read_text()) for p in args.summary])
+        args.baseline.write_text(json.dumps(merged, indent=2) + "\n")
+        print(f"Saved the median of {len(args.summary)} runs to {args.baseline}")
+        return 0
+
+    current = extract(json.loads(args.summary[0].read_text()))
     if not current["endpoints"]:
         print("No per-endpoint data in the k6 summary. Was it a run of load.js?")
         return 2

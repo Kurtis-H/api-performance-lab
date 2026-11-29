@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from perf.compare import compare, extract, main, to_markdown
+from perf.compare import compare, extract, main, merge, to_markdown
 
 
 def k6_summary(p95: float = 40.0, queries: float = 2, error_rate: float = 0.0) -> dict:
@@ -122,16 +122,47 @@ def test_tolerance_is_configurable(tolerance: float) -> None:
     assert p95.ok is False
 
 
-def test_latency_on_a_small_sample_is_reported_not_judged() -> None:
-    # 100 requests: a p95 far past the limit is noise, not a regression.
-    small = k6_summary(p95=500.0)
-    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
-    findings = {f.metric: f for f in compare(extract(small), BASELINE)}
+def quiet(summary: dict) -> dict:
+    """The same run, for an endpoint that only gets 100 requests."""
+    summary["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
+    return summary
+
+
+def test_latency_on_a_quiet_endpoint_is_reported_not_judged() -> None:
+    # 100 requests in the baseline: a p95 past the limit is noise.
+    findings = {
+        f.metric: f
+        for f in compare(extract(quiet(k6_summary(p95=500.0))), extract(quiet(k6_summary())))
+    }
     latency = findings["p95_ms (too few requests to judge)"]
     assert latency.ok and latency.current == 500.0 and latency.limit is None
 
 
-def test_queries_are_judged_even_on_a_small_sample() -> None:
-    small = k6_summary(queries=3)
-    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
-    assert not {f.metric: f.ok for f in compare(extract(small), BASELINE)}["queries_max"]
+def test_a_slow_run_with_few_requests_on_a_busy_endpoint_is_still_judged() -> None:
+    # A build slow enough to complete only 100 requests must not escape the
+    # gate because of it: the baseline (500 requests) decides.
+    findings = {f.metric: f.ok for f in compare(extract(quiet(k6_summary(p95=3000.0))), BASELINE)}
+    assert findings["p95_ms"] is False
+
+
+def test_queries_are_judged_even_on_a_quiet_endpoint() -> None:
+    small = extract(quiet(k6_summary(queries=3)))
+    assert not {f.metric: f.ok for f in compare(small, extract(quiet(k6_summary())))}["queries_max"]
+
+
+def test_merge_takes_the_median_runner_and_the_most_queries() -> None:
+    runs = [extract(k6_summary(p95=p, queries=q)) for p, q in ((10.0, 2), (40.0, 2), (90.0, 3))]
+    merged = merge(runs)["endpoints"]["GET /events"]
+    assert merged["p95_ms"] == 40.0  # not the lucky 10 or the slow 90
+    assert merged["queries_max"] == 3
+
+
+def test_cli_merge(tmp_path: Path) -> None:
+    files = []
+    for n, p95 in enumerate((10.0, 40.0, 90.0)):
+        f = tmp_path / f"run{n}.json"
+        f.write_text(json.dumps(extract(k6_summary(p95=p95))))
+        files.append(str(f))
+    baseline = tmp_path / "baseline.json"
+    assert main([*files, "--baseline", str(baseline), "--merge"]) == 0
+    assert json.loads(baseline.read_text())["endpoints"]["GET /events"]["p95_ms"] == 40.0
