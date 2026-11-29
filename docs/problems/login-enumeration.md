@@ -10,9 +10,9 @@ A failed sign-in says which half was wrong, and an unknown email skips the passw
 ```python
 user = find_by_email(email)
 if user is None:
-    raise HTTPException(401, "No account with that email")   # answers in ~6 ms
+    raise HTTPException(401, "No account with that email")  # answers in ~6 ms
 if not verify(user.password_hash, password):
-    raise HTTPException(401, "Wrong password")                # answers in ~24 ms
+    raise HTTPException(401, "Wrong password")  # answers in ~24 ms
 ```
 
 Both are still 401, so a status-code check passes, and real users find the messages helpful. To an attacker, they're a free list of which emails have accounts. The attacker then guesses passwords only for those, or sends targeted phishing ("we noticed a sign-in to your Booking account"). Even with the messages fixed, skipping the hash for unknown emails gives the same answer through timing: about 6 ms against about 24 ms.
