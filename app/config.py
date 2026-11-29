@@ -97,9 +97,15 @@ class Settings:
     password_hash_memory_kib: int = 19456
     password_hash_time_cost: int = 2
     session_hours: float = 12.0
-    # Wrong passwords for one account, then 429 until the window has passed.
+    # Wrong passwords for one account from one address: 5, then one more every
+    # 3 minutes (a bucket refilled over the window). Counted per account AND
+    # address, so an attacker's guesses lock out the attacker, not the owner
+    # (pentest BP-12).
     login_failures_per_window: int = 5
     login_failure_window_seconds: int = 900
+    # Wrong passwords for one account from all addresses together, per hour: a
+    # ceiling for guessing spread over many addresses.
+    account_failures_per_hour: int = 100
     # New accounts from one address per hour.
     signups_per_hour: int = 20
     # Stand-in for the call to a payment provider while an order is placed.
@@ -149,6 +155,7 @@ class Settings:
             session_hours=_float_env("SESSION_HOURS", 12.0),
             login_failures_per_window=_int_env("LOGIN_FAILURES_PER_WINDOW", 5),
             login_failure_window_seconds=_int_env("LOGIN_FAILURE_WINDOW_SECONDS", 900),
+            account_failures_per_hour=_int_env("ACCOUNT_FAILURES_PER_HOUR", 100),
             signups_per_hour=_int_env("SIGNUPS_PER_HOUR", 20),
             payment_delay_ms=_int_env("PAYMENT_DELAY_MS", 50),
             stats_delay_ms=_int_env("STATS_DELAY_MS", 100),

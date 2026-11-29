@@ -204,9 +204,9 @@ jobs:
       - name: Flash crowd on one event (cache stampede check)
         run: k6 run --quiet perf/k6/hot_event.js
       - name: Sign-in under load, with a brute-force attack on one account
-        # The per-address limit is off so the attacker plays a botnet (and the
-        # buyers, who share k6's address, aren't caught by it): only the
-        # per-account lock stands between the attacker and the account.
+        # The per-address limit is off, so the buyers, who share k6's address
+        # with the attacker, aren't caught by it. The lock per account and
+        # address stands between the attacker and the account.
         run: |
           kill "$(cat api.pid)"; sleep 2
           AUTH_FAILURES_PER_MINUTE=0 bash scripts/serve.sh > api-login.log 2>&1 &

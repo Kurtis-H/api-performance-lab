@@ -319,6 +319,66 @@ def test_too_many_wrong_passwords_lock_that_account_for_a_while(own_app: Any) ->
     assert login(api, other).status_code == 200
 
 
+@pytest.fixture
+def from_addresses(settings: Settings) -> Iterator[Any]:
+    """One app, and clients for it that connect from different addresses."""
+    entered: list[TestClient] = []
+
+    def make(**overrides: Any) -> Any:
+        app = create_app(settings.with_overrides(**overrides))
+        first = TestClient(app, client=("10.0.0.1", 50000))
+        first.__enter__()  # runs the app's startup once
+        entered.append(first)
+
+        def at(address: str) -> TestClient:
+            return first if address == "10.0.0.1" else TestClient(app, client=(address, 50000))
+
+        return at
+
+    yield make
+    for c in entered:
+        c.__exit__(None, None, None)
+
+
+def test_an_attacker_cant_lock_the_owner_out(from_addresses: Any) -> None:
+    # Pentest BP-12: the lock used to count per account only, so anyone could
+    # lock an owner out with a few wrong guesses. Now it's per account and
+    # address: the attacker is locked out, the owner isn't.
+    at = from_addresses(login_failures_per_window=3, login_failure_window_seconds=600)
+    attacker, owner = at("10.0.0.1"), at("10.0.0.2")
+    email = new_email()
+    register(owner, email)
+    assert [login(attacker, email, f"guess {n}").status_code for n in range(4)] == [
+        401,
+        401,
+        401,
+        429,
+    ]
+    assert login(owner, email).status_code == 200
+    assert login(attacker, email).status_code == 429  # still locked, even with the right one
+
+
+def test_guessing_spread_over_many_addresses_is_still_stopped(from_addresses: Any) -> None:
+    # The ceiling per account across addresses. A botnet big enough to reach it
+    # locks the owner out too: the trade-off the ceiling is set high (100 an
+    # hour) to make expensive.
+    at = from_addresses(account_failures_per_hour=4)
+    email = new_email()
+    register(at("10.0.1.99"), email)
+    codes = [login(at(f"10.0.1.{n}"), email, f"guess {n}").status_code for n in range(6)]
+    assert codes == [401, 401, 401, 401, 429, 429]
+
+
+def test_a_wrong_current_password_counts_as_a_guess(own_app: Any) -> None:
+    api = own_app(login_failures_per_window=2, login_failure_window_seconds=600)
+    token = register(api).json()["token"]
+    change = {"current_password": "not it at all", "new_password": "a brand new passphrase"}
+    codes = [
+        api.post("/auth/password", headers=bearer(token), json=change).status_code for _ in range(3)
+    ]
+    assert codes == [403, 403, 429]
+
+
 def test_unknown_emails_are_throttled_too(own_app: Any) -> None:
     # Otherwise the lock itself would tell which emails have accounts.
     api = own_app(login_failures_per_window=2, login_failure_window_seconds=600)

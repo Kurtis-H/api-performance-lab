@@ -258,10 +258,12 @@ def create_app(
     passwords = auth.Passwords.make(
         settings.password_hash_memory_kib, settings.password_hash_time_cost
     )
-    # Wrong passwords per account (by email, known or not), and sign-ups per address.
+    # Wrong passwords per account (by email, known or not) and address, per
+    # account from all addresses, and sign-ups per address.
     login_failures = RateLimiter(
         settings.login_failures_per_window, window_seconds=settings.login_failure_window_seconds
     )
+    account_failures = RateLimiter(settings.account_failures_per_hour, window_seconds=3600)
     signups = RateLimiter(settings.signups_per_hour, window_seconds=3600)
     tracer_provider = tracing.make_provider(settings.otlp_endpoint, span_exporter)
     tracer = tracer_provider.get_tracer("booking-api") if tracer_provider else None
@@ -951,6 +953,31 @@ def create_app(
     def _account(user: User) -> AccountOut:
         return AccountOut(id=user.id, name=user.name, email=user.email, is_support=user.is_support)
 
+    def _guessing_limits(email: str, client: str) -> tuple[tuple[RateLimiter, str], ...]:
+        """The limits a wrong password counts against.
+
+        Per account and address, not per account alone: an account-only lock
+        let anyone lock the owner out with a few wrong guesses (pentest BP-12).
+        The per-account ceiling across addresses still stops guessing spread
+        over many addresses, and the per-address limit stops one address
+        trying one password on many accounts.
+        """
+        return (
+            (auth_failures, client),
+            (login_failures, f"{email}|{client}"),
+            (account_failures, email),
+        )
+
+    def _refuse_if_guessing(email: str, client: str) -> None:
+        for limiter_, key in _guessing_limits(email, client):
+            blocked = limiter_.peek(key)
+            if blocked is not None:
+                raise _too_many(blocked, "Too many failed sign-ins; try again later")
+
+    def _count_wrong_password(email: str, client: str) -> None:
+        for limiter_, key in _guessing_limits(email, client):
+            limiter_.check(key)
+
     def _require_session(bearer: HTTPAuthorizationCredentials | None) -> str:
         if bearer is None:
             raise HTTPException(401, "Sign in first: this needs a session, not an API key")
@@ -1015,18 +1042,15 @@ def create_app(
     def login(body: LoginIn, request: Request, session: SessionDep) -> SessionOut:
         """Sign in with an email and password. Returns a session token.
 
-        A wrong email and a wrong password get the same answer. After
-        LOGIN_FAILURES_PER_WINDOW wrong passwords for one email, that email is
-        refused (429) until the window passes; failures from one address are
-        limited too.
+        A wrong email and a wrong password get the same answer. Wrong
+        passwords are limited per account and address (5, then one every 3
+        minutes), per account from all addresses (100 an hour), and per
+        address across accounts (30 a minute); past a limit, 429.
         """
         client = _client(request)
         email = auth.normalize_email(body.email)
         # Checked before the password, so a right guess past the limit isn't confirmed.
-        for limiter_, key in ((auth_failures, client), (login_failures, email)):
-            blocked = limiter_.peek(key)
-            if blocked is not None:
-                raise _too_many(blocked, "Too many failed sign-ins; try again later")
+        _refuse_if_guessing(email, client)
         user = session.scalar(select(User).where(func.lower(User.email) == email))
         if settings.has("login_enumeration"):
             # Problem: login_enumeration. Different words for "no such account"
@@ -1035,11 +1059,10 @@ def create_app(
             if user is None or user.password_hash is None:
                 raise HTTPException(401, "No account with that email")
             if not passwords.verify(user.password_hash, body.password):
-                login_failures.check(email)
+                _count_wrong_password(email, client)
                 raise HTTPException(401, "Wrong password")
         elif not passwords.verify(user.password_hash if user else None, body.password):
-            login_failures.check(email)
-            auth_failures.check(client)
+            _count_wrong_password(email, client)
             LOGIN_FAILURES.inc()
             raise HTTPException(401, auth.LOGIN_FAILED)
         assert user is not None and user.password_hash is not None
@@ -1097,11 +1120,10 @@ def create_app(
         user = session.get(User, user_auth.id)
         assert user is not None
         email = auth.normalize_email(user.email or "")
-        blocked = login_failures.peek(email)
-        if blocked is not None:
-            raise _too_many(blocked, "Too many failed sign-ins; try again later")
+        client = _client(request)
+        _refuse_if_guessing(email, client)
         if not passwords.verify(user.password_hash, body.current_password):
-            login_failures.check(email)
+            _count_wrong_password(email, client)
             raise HTTPException(403, "Your current password is wrong")
         problem = auth.password_problem(body.new_password, email)
         if problem is not None:
