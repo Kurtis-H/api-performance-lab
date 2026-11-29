@@ -11,7 +11,7 @@ Everything here is free: Python, Postgres, k6, Prometheus, Grafana, Schemathesis
 
 ## The problems
 
-Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions and the audit gap are measured with pytest.
+Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap and the mail outage are measured with pytest.
 
 | Problem | Switch on | What it does to the API | Caught by |
 |---|---|---|---|
@@ -26,8 +26,9 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [One-use code used many times](docs/problems/promo-race.md) | `promo_race` | a single-use code is used up to 20 times; its counter still reads 1 | 20-buyer contention test (pytest) |
 | [Unaudited support lookups](docs/problems/unaudited-lookup.md) | `unaudited_lookup` | support can read any buyer's orders and leave no record; every response still looks right | audit-log test (pytest) |
 | [Double refund](docs/problems/double-refund.md) | `double_refund` | 10 cancels at once all succeed: 10 refunds, and 40 shirts back in stock for an order of 4 | 10-cancel contention test (pytest) |
+| [Receipt sent inside the request](docs/problems/receipt-in-request.md) | `receipt_in_request` | with the mail server down, 10 of 10 orders fail with 500 instead of 0; healthy mail hides it | mail-outage test (pytest) |
 
-Eight of the eleven don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Nine of the twelve don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -229,6 +230,25 @@ A penetration test of this API and booking-web is written up in [booking-pentest
 | Promo codes could be guessed without limit (BP-10) | After 5 refused codes (unknown, expired or used up) in 10 minutes, every code from that buyer gets `429` with `Retry-After`. It's checked before the lookup, so a right guess can't be told apart while blocked. Codes that work don't count | `PROMO_FAILURES_PER_WINDOW`, `PROMO_FAILURE_WINDOW_SECONDS` |
 
 Accepted for the lab, with the reasons in the report: predictable seed keys (BP-01), no limit on anonymous reads (BP-04, which the load tests need), and the public `/metrics` and `X-DB-Queries` (BP-05, which the performance gates read).
+
+## Email receipts
+
+Each paid order gets a receipt by email, and each cancelled order a cancellation email with its refund. Set `SMTP_HOST` (and `SMTP_PORT`, default 25) to turn email on; seeded buyers have addresses like `user7@example.test`.
+
+Email never holds up an order. The order row is the outbox: it records which emails are still owed, and a background sender delivers them every `MAIL_INTERVAL_SECONDS` (2), so a mail server that's down only delays receipts. See [Receipt sent inside the request](docs/problems/receipt-in-request.md) for what happens otherwise.
+
+The rules, each tested against a real SMTP server (aiosmtpd) in the test process:
+
+* **One receipt per order**, with the reference, each seat and product, any discount, the total and the cancel deadline.
+* **None for an order that failed.** The sender only sees committed orders.
+* **Once, with two senders running.** Each claims rows with `FOR UPDATE SKIP LOCKED`.
+* **Orders go through while mail is down**, and the receipt arrives once when it's back.
+* **A buyer with no address** leaves the outbox without an email, rather than being retried forever.
+* **Turning email on doesn't email the past.** The migration marks existing orders as already sent.
+
+The receipt test found a bug before merge: the cancel deadline was printed in the database's time zone with "UTC" after it, so a buyer was told 13:00 UTC for a deadline of 19:00 UTC. Times are now converted to UTC first.
+
+`emails_sent_total{kind}` and `email_failures_total` are on `/metrics`.
 
 ## Resilience
 

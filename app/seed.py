@@ -46,9 +46,10 @@ def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
         )
         conn.execute(
             text(
-                "INSERT INTO users (name, api_key_hash, is_admin) "
+                "INSERT INTO users (name, api_key_hash, is_admin, email) "
                 "SELECT 'User ' || g, "
-                "encode(sha256(convert_to('key-user-' || g, 'UTF8')), 'hex'), false "
+                "encode(sha256(convert_to('key-user-' || g, 'UTF8')), 'hex'), false, "
+                "'user' || g || '@example.test' "
                 "FROM generate_series(1, :n) AS g"
             ),
             {"n": users},

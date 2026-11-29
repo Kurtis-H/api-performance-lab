@@ -5,6 +5,7 @@ Search this file for ``settings.has(`` to see each problem next to its fix.
 
 import functools
 import math
+import smtplib
 import time
 from collections import Counter as Tally
 from collections import deque
@@ -25,7 +26,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from app import shop
+from app import mail, shop
 from app.cache import TTLCache
 from app.config import Settings
 from app.db import (
@@ -48,6 +49,7 @@ from app.db import (
 from app.keys import hash_key
 from app.ratelimit import RateLimiter
 from app.reference import new_reference, normalize, safe_target
+from app.rules import CANCEL_WINDOW
 from app.schemas import (
     MAX_JSON_INT,
     ROW_LETTERS,
@@ -252,7 +254,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         init_db(engine, with_seat_index=not settings.has("missing_index"))
+        sender = (
+            mail.Sender(
+                engine, settings.smtp_host, settings.smtp_port, settings.mail_interval_seconds
+            )
+            if settings.smtp_host
+            else None
+        )
+        if sender is not None:
+            sender.start()
         yield
+        if sender is not None:
+            sender.stop()
         engine.dispose()
 
     app = FastAPI(
@@ -712,6 +725,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 select(Event.id, Event.starts_at).where(Event.id.in_(missing))
             ):
                 starts[event_id] = start
+        if settings.has("receipt_in_request") and settings.smtp_host:
+            # Problem: receipt_in_request. Email the receipt before the order
+            # commits: a mail server that's down or slow now fails or stalls
+            # the order, and a receipt goes out even if the commit then fails.
+            _send_receipt_now(settings, session, order, seats, lines)
+            order.receipt_sent_at = datetime.now(UTC)
         session.commit()
         ORDERS_CREATED.inc()
         return _order_out(
@@ -1433,9 +1452,6 @@ def _product_out(product: Product) -> ProductOut:
     )
 
 
-CANCEL_WINDOW = timedelta(hours=24)
-
-
 @dataclass
 class OrderParts:
     """What's in an order, and when its events start (for the cancel deadline)."""
@@ -1548,6 +1564,32 @@ def _check_no_orphan_add_ons(session: Session, order: Order, parts: OrderParts) 
             f"Order {reference} has add-ons for {event_name}, which need a seat. "
             "Cancel that order first.",
         )
+
+
+def _send_receipt_now(
+    settings: Settings, session: Session, order: Order, seats: list[Seat], lines: list[Any]
+) -> None:
+    """The receipt_in_request problem: send synchronously, inside the order."""
+    to = session.scalar(select(User.email).where(User.id == order.user_id))
+    if not to:
+        return
+    message = mail.receipt(
+        to,
+        order.reference,
+        [mail.Line(f"Seat {s.label}", s.price_cents) for s in seats]
+        + [
+            mail.Line(
+                f"{line.product.name} x {line.quantity}", line.product.price_cents * line.quantity
+            )
+            for line in lines
+        ],
+        order.discount_cents,
+        order.promo_code,
+        order.total_cents,
+        None,
+    )
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=5) as smtp:
+        smtp.send_message(message)
 
 
 def _refund_payment(settings: Settings) -> None:

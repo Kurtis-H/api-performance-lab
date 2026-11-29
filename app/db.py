@@ -39,6 +39,8 @@ class User(Base):
     # Support staff can look up orders and buyers (and nothing else); every
     # lookup they make is written to support_audit.
     is_support: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Where receipts go; null means no email is sent.
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
 
 
 class Event(Base):
@@ -82,6 +84,11 @@ class Order(Base):
     # Set when the order is cancelled; a cancelled order is refunded in full.
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     refund_cents: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The email outbox (app/mail.py): null until the email has gone out.
+    receipt_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Product(Base):
@@ -378,6 +385,43 @@ def _add_cancellations(engine: Engine) -> None:
         conn.execute(text("ALTER TABLE support_audit ADD COLUMN IF NOT EXISTS note VARCHAR(200)"))
 
 
+def _add_email_outbox(engine: Engine) -> None:
+    """Migrate a database from before email receipts.
+
+    Existing orders are marked as already emailed, so turning receipts on
+    doesn't send one for every order ever placed.
+    """
+    with engine.begin() as conn:
+        added = conn.execute(
+            text(
+                "SELECT count(*) FROM information_schema.columns "
+                "WHERE table_name = 'orders' AND column_name = 'receipt_sent_at'"
+            )
+        ).scalar_one()
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(254)"))
+        conn.execute(
+            text(
+                "ALTER TABLE orders "
+                "ADD COLUMN IF NOT EXISTS receipt_sent_at TIMESTAMPTZ, "
+                "ADD COLUMN IF NOT EXISTS cancellation_sent_at TIMESTAMPTZ"
+            )
+        )
+        if not added:
+            conn.execute(
+                text(
+                    "UPDATE orders SET receipt_sent_at = created_at, "
+                    "cancellation_sent_at = cancelled_at"
+                )
+            )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_orders_unsent ON orders (id) "
+                "WHERE receipt_sent_at IS NULL "
+                "OR (cancelled_at IS NOT NULL AND cancellation_sent_at IS NULL)"
+            )
+        )
+
+
 def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     """Create tables, run the in-place migrations, then add or drop the seat index."""
     Base.metadata.create_all(engine)
@@ -386,6 +430,7 @@ def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     _add_order_discounts(engine)
     _add_support(engine)
     _add_cancellations(engine)
+    _add_email_outbox(engine)
     with engine.begin() as conn:
         if with_seat_index:
             conn.execute(
