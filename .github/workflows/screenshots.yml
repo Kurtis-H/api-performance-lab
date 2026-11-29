@@ -1,0 +1,60 @@
+name: Screenshots
+
+# The README's pictures of the running stack (Grafana, Jaeger, the API docs),
+# taken from a real `docker compose up` with traffic. Runs when the stack or
+# the screenshot script changes; the pictures are in the log as base64 and
+# in the artifact.
+on:
+  pull_request:
+    paths:
+      - monitoring/**
+      - docker-compose.yml
+      - scripts/screenshots.py
+      - .github/workflows/screenshots.yml
+      - docs/screenshots/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: Screenshots of the running stack
+    runs-on: ubuntu-latest
+    env:
+      EVENTS: "50"
+      SEATS: "100"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Start the stack
+        run: |
+          mkdir -p results && chmod 777 results
+          docker compose up -d --build --wait db api prometheus grafana jaeger
+      - name: Traffic for the dashboard
+        # Traffic only: whether the load test passes is CI's job, not this one's.
+        run: |
+          docker compose run --rm -e VUS=20 -e RAMP=10s -e DURATION=60s k6 \
+            run --quiet --out experimental-prometheus-rw /scripts/load.js || true
+      - name: Install Playwright
+        run: |
+          pip install playwright==1.65.2
+          python -m playwright install --with-deps chromium
+      - name: Dashboard, API docs and a trace (every fix on)
+        run: python scripts/screenshots.py fixed
+      - name: The same trace with the N+1 problem on
+        run: |
+          PERF_BUGS=n_plus_one docker compose up -d --wait api
+          python scripts/screenshots.py n_plus_one
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots
+          path: docs/screenshots/
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v
