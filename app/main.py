@@ -22,7 +22,7 @@ from fastapi.security import APIKeyHeader
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
-from sqlalchemy import Engine, delete, func, select, text, update
+from sqlalchemy import Engine, case, delete, func, select, text, update
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -1185,11 +1185,25 @@ def create_app(
                 select(Seat.id).where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update()
             )
             session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="available"))
-        for line in sorted(parts.products, key=lambda line: line.product_id):
+        returned: dict[int, int] = {}
+        for line in parts.products:
+            returned[line.product_id] = returned.get(line.product_id, 0) + line.quantity
+        if returned:
+            # Like the seats: lock in id order (the order buying locks them in,
+            # so the two can't deadlock), then one UPDATE for every product.
+            # Two queries however many products: one UPDATE each grew with the
+            # order (found writing the load test's query budgets).
+            product_ids = sorted(returned)
+            session.execute(
+                select(Product.id)
+                .where(Product.id.in_(product_ids))
+                .order_by(Product.id)
+                .with_for_update()
+            )
             session.execute(
                 update(Product)
-                .where(Product.id == line.product_id, Product.stock.is_not(None))
-                .values(stock=Product.stock + line.quantity)
+                .where(Product.id.in_(product_ids), Product.stock.is_not(None))
+                .values(stock=Product.stock + case(returned, value=Product.id))
             )
         if order.promo_code is not None:
             session.execute(
