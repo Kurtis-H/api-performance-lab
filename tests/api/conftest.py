@@ -28,7 +28,7 @@ from app.seed import ADMIN_KEY, reset, seed, user_key
 
 SEED_EVENTS = 20
 SEED_SEATS = 50
-SEED_USERS = 150
+SEED_USERS = 260
 EXTRA_ADMIN_KEYS = [f"key-admin-{n}" for n in range(2, 7)]
 # The shop tests set up many products and codes; their own admins keep them
 # clear of the rate limit the other tests' admins share.
@@ -44,8 +44,9 @@ SUPPORT_KEYS = [f"key-support-{n}" for n in range(1, 7)]
 class _Users:
     """Hands out user API keys so tests don't share a rate-limit bucket.
 
-    Users 1-99 are handed out here. 100-150 are reserved for the
-    concurrency test, which needs 50 buyers of its own.
+    Users 1-99 and then 151-249 are handed out here. 100-150 are reserved
+    for the concurrency test, which needs 50 buyers of its own, and 250-260
+    for tests that name their buyer (their own app, their own rate limits).
     """
 
     def __init__(self) -> None:
@@ -57,6 +58,8 @@ class _Users:
             n = self._next
             self._next += 1
         if n >= 100:
+            n += 51  # skip the concurrency test's buyers
+        if n >= 250:
             raise RuntimeError("Ran out of test users; raise SEED_USERS")
         return user_key(n)
 

@@ -149,6 +149,25 @@ class SeatHold(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class HoldWindow(Base):
+    """When a buyer first held seats for an event (pentest BP-09).
+
+    Holds can be renewed, but not past a fixed time from the first hold, and
+    then not again until a cooling-off time has passed. Releasing seats
+    doesn't reset it, so release-and-rehold can't get around the limit.
+    """
+
+    __tablename__ = "hold_windows"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE"), primary_key=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class OrderItem(Base):
     __tablename__ = "order_items"
     __table_args__ = (Index("ix_order_items_order", "order_id"),)

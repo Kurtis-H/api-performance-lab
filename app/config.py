@@ -70,6 +70,15 @@ class Settings:
     max_seats_per_buyer_per_event: int = 10
     # How long a seat hold lasts before the seats are free again.
     hold_seconds: int = 600
+    # However often a buyer renews, their holds on one event end this long
+    # after their first hold, and then they can't hold seats for that event
+    # for the cooling-off time (pentest BP-09). 0 turns the limit off.
+    hold_max_seconds: int = 1200
+    hold_cooldown_seconds: int = 600
+    # Refused promo codes per buyer before every code is refused with 429 for
+    # a while (pentest BP-10): this many per window. 0 turns it off.
+    promo_failures_per_window: int = 5
+    promo_failure_window_seconds: int = 600
     # Stand-in for the call to a payment provider while an order is placed.
     payment_delay_ms: int = 50
     # Stand-in for a heavy reporting query behind GET /events/{id}/stats.
@@ -103,6 +112,10 @@ class Settings:
             auth_failures_per_minute=_int_env("AUTH_FAILURES_PER_MINUTE", 30),
             max_seats_per_buyer_per_event=_int_env("MAX_SEATS_PER_BUYER", 10),
             hold_seconds=_int_env("HOLD_SECONDS", 600),
+            hold_max_seconds=_int_env("HOLD_MAX_SECONDS", 1200),
+            hold_cooldown_seconds=_int_env("HOLD_COOLDOWN_SECONDS", 600),
+            promo_failures_per_window=_int_env("PROMO_FAILURES_PER_WINDOW", 5),
+            promo_failure_window_seconds=_int_env("PROMO_FAILURE_WINDOW_SECONDS", 600),
             payment_delay_ms=_int_env("PAYMENT_DELAY_MS", 50),
             stats_delay_ms=_int_env("STATS_DELAY_MS", 100),
             stats_ttl_seconds=_float_env("STATS_TTL_SECONDS", 5.0),

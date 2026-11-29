@@ -30,8 +30,8 @@ def reset(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE support_audit, promo_codes, order_products, products, seat_holds, "
-                "order_items, orders, seats, events, users "
+                "TRUNCATE hold_windows, support_audit, promo_codes, order_products, products, "
+                "seat_holds, order_items, orders, seats, events, users "
                 "RESTART IDENTITY CASCADE"
             )
         )
