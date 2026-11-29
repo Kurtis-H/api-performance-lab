@@ -264,6 +264,6 @@ def test_api_honours_consumer_contract(pact_file: Path, base_url: str, state_url
         pact.Verifier("booking-api", host="127.0.0.1")
         .add_transport(url=base_url)
         .add_source(pact_file)
-        .state_handler(state_url, body=True)
+        .state_handler(state_url, teardown=True, body=True)
         .verify()
     )
