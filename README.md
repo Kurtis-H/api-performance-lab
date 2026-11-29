@@ -9,6 +9,35 @@ Building it, the load tests also found **three real problems I hadn't planted** 
 
 Everything here is free: Python, Postgres, k6, Prometheus, Grafana, Schemathesis and Newman, run on GitHub Actions' free runners.
 
+## What it looks like
+
+These come from a real `docker compose up` with k6 traffic, taken in CI by [`scripts/screenshots.py`](scripts/screenshots.py) ([Screenshots workflow](.github/workflows/screenshots.yml)).
+
+| The N+1 problem in a trace | The same page, fixed |
+|---|---|
+| ![Jaeger trace of GET /events with the n_plus_one problem on: 22 query spans, one SELECT seats per event, 16 ms](docs/screenshots/trace-events-n-plus-one.png) | ![Jaeger trace of GET /events with every fix on: 2 query spans, 4 ms](docs/screenshots/trace-events-fixed.png) |
+| **Grafana dashboard** during a load test | **API docs** (`/docs`), from the OpenAPI spec |
+| ![Grafana dashboard: requests per second, p95 latency, SQL queries per request, errors, memory and the debug buffer, per route](docs/screenshots/grafana-dashboard.png) | ![Swagger UI listing the API's endpoints by tag](docs/screenshots/api-docs.png) |
+
+A receipt email, as the API sends it (see [Email receipts](#email-receipts)):
+
+```text
+From: Booking <receipts@booking.example>
+To: user7@example.test
+Subject: Your booking BK-7Q4M-2X9C
+
+Thanks for your order. Your reference is BK-7Q4M-2X9C.
+
+  Seat B-4                                     $45.00
+  Seat B-5                                     $45.00
+  Parking x 1                                  $15.00
+  Discount (WELCOME10)                        -$10.50
+  Total paid                                   $94.50
+
+You can cancel for a full refund until Mon 31 May 2027, 19:00 UTC.
+Quote your reference if you contact us.
+```
+
 ## The problems
 
 Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap and the mail outage are measured with pytest.
@@ -108,15 +137,20 @@ Every push and pull request runs:
 ```
 app/            FastAPI app, models, cache, rate limiters, key hashing, seed data
   main.py       search for settings.has( to see each problem next to its fix
+  mail.py       receipt and cancellation emails, and the outbox sender
+  tracing.py    OpenTelemetry spans for requests and SQL
+  flags.py      feature flags and their per-buyer rollout
+  rules.py      business rules shared by the API and the mail sender
 tests/api/      live-server tests: functional, security, pentest fixes, concurrency, failure
-                handling, OpenAPI contract, consumer contracts (Pact), problems
-tests/unit/     config, cache, rate limiter, regression gate
+                handling, OpenAPI contract, consumer contracts (Pact), problems, email,
+                tracing, feature flags
+tests/unit/     config, cache, rate limiter, regression gate, flag rollout buckets
 perf/k6/        k6 scenarios and the shared traffic mix
 perf/compare.py the regression gate; perf/baseline.json is its baseline
 scripts/        prove_problems.py and prove_contracts.py (each check must fail when it should),
-                serve.sh for running the API locally
+                serve.sh for running the API locally, screenshots.py for the pictures above
 postman/        Newman collection and environment
-monitoring/     Prometheus config and the provisioned Grafana dashboard
+monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
 docs/           one write-up per problem, plus findings.md
 ```
 
