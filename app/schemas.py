@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic.json_schema import JsonDict
 
 
 class StrictModel(BaseModel):
@@ -373,3 +374,52 @@ class FlagOut(BaseModel):
 class FlagIn(StrictModel):
     enabled: bool
     rollout_percent: int = Field(ge=0, le=100)
+
+
+# Surrounding spaces are allowed (they are trimmed); none inside.
+# No control characters anywhere: Postgres can't store a NUL byte in text, and
+# the contract fuzzing found that one took sign-up and sign-in down with a 500.
+EMAIL_PATTERN = r"^[ \t]*[^@\s\x00-\x1f\x7f]+@[^@\s\x00-\x1f\x7f]+\.[^@\s\x00-\x1f\x7f]+[ \t]*$"
+NO_CONTROL_CHARACTERS = r"^[^\x00-\x1f\x7f]*$"
+
+
+class LoginIn(StrictModel):
+    email: str = Field(max_length=254, pattern=NO_CONTROL_CHARACTERS)
+    # Checked against the stored hash, never against rules: a long password
+    # is still refused at 1,000 characters so a request can't make the hash slow.
+    password: str = Field(min_length=1, max_length=1000)
+
+
+# The spec states the length rule a new password must meet. The app checks it
+# itself (app.auth.password_problem) so it can answer 400 with a reason a person
+# can act on, instead of a 422 validation error.
+NEW_PASSWORD: JsonDict = {
+    "minLength": 12,
+    "maxLength": 128,
+    "description": "12 to 128 characters; not a common password and not your email.",
+}
+
+
+class RegisterIn(StrictModel):
+    email: str = Field(max_length=254, pattern=EMAIL_PATTERN)
+    password: str = Field(min_length=1, max_length=1000, json_schema_extra=NEW_PASSWORD)
+    name: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
+
+
+class PasswordChangeIn(StrictModel):
+    current_password: str = Field(min_length=1, max_length=1000)
+    new_password: str = Field(min_length=1, max_length=1000, json_schema_extra=NEW_PASSWORD)
+
+
+class AccountOut(BaseModel):
+    id: int
+    name: str
+    email: str | None
+    is_support: bool
+
+
+class SessionOut(BaseModel):
+    # Send as "Authorization: Bearer <token>". Shown once; only its hash is kept.
+    token: str
+    expires_at: datetime
+    user: AccountOut

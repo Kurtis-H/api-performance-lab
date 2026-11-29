@@ -18,7 +18,7 @@ from typing import Annotated, Any, ParamSpec, TypeVar
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from fastapi.security import APIKeyHeader
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
@@ -28,11 +28,12 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
+from app import auth, mail, shop, tracing
 from app import flags as feature_flags
-from app import mail, shop, tracing
 from app.cache import TTLCache
 from app.config import Settings
 from app.db import (
+    AuthSession,
     Event,
     Order,
     OrderItem,
@@ -56,6 +57,7 @@ from app.rules import CANCEL_WINDOW
 from app.schemas import (
     MAX_JSON_INT,
     ROW_LETTERS,
+    AccountOut,
     AuditEntryOut,
     AuditPage,
     EventCreated,
@@ -68,18 +70,22 @@ from app.schemas import (
     HealthOut,
     HoldIn,
     HoldOut,
+    LoginIn,
     OrderIn,
     OrderItemOut,
     OrderOut,
     OrderPage,
     OrderProductOut,
+    PasswordChangeIn,
     Problem,
     ProductIn,
     ProductOut,
     PromoIn,
     Quote,
+    RegisterIn,
     SeatOut,
     SeatPage,
+    SessionOut,
     SimpleEventIn,
     SupportBuyer,
     SupportBuyerOut,
@@ -118,6 +124,7 @@ RATE_LIMITED = Counter("rate_limited_total", "Requests refused by the rate limit
 AUTH_THROTTLED = Counter(
     "auth_throttled_total", "Requests refused after too many failed authentications"
 )
+LOGIN_FAILURES = Counter("login_failures_total", "Sign-ins refused for a wrong email or password")
 BUYER_CAP_HIT = Counter("buyer_cap_refusals_total", "Orders refused by the per-buyer seat cap")
 PROMO_USES = Counter("promo_uses_total", "Orders placed with a promo code")
 REFUNDS = Counter("refunds_total", "Orders cancelled and refunded")
@@ -145,7 +152,10 @@ DATABASE_UNAVAILABLE_ERRORS = (
 DB_RETRY_AFTER_SECONDS = 5
 
 AUTH_RESPONSES: dict[int | str, dict[str, Any]] = {
-    401: {"model": Problem, "description": "Missing or unknown API key"},
+    401: {
+        "model": Problem,
+        "description": "Not signed in, an ended session, or an unknown API key",
+    },
     429: {"model": Problem, "description": "Rate limit exceeded"},
 }
 NOT_FOUND: dict[int | str, dict[str, Any]] = {404: {"model": Problem}}
@@ -245,6 +255,14 @@ def create_app(
     )
     make_session: sessionmaker = make_sessionmaker(engine)
     flags = feature_flags.Flags(engine, settings.flags_refresh_seconds)
+    passwords = auth.Passwords.make(
+        settings.password_hash_memory_kib, settings.password_hash_time_cost
+    )
+    # Wrong passwords per account (by email, known or not), and sign-ups per address.
+    login_failures = RateLimiter(
+        settings.login_failures_per_window, window_seconds=settings.login_failure_window_seconds
+    )
+    signups = RateLimiter(settings.signups_per_hour, window_seconds=3600)
     tracer_provider = tracing.make_provider(settings.otlp_endpoint, span_exporter)
     tracer = tracer_provider.get_tracer("booking-api") if tracer_provider else None
     if tracer is not None:
@@ -372,7 +390,11 @@ def create_app(
             HTTP_LATENCY.labels(request.method, route).observe(elapsed)
             DB_QUERIES.labels(route).observe(counter.count)
         response.headers["X-DB-Queries"] = str(counter.count)
-        if "x-api-key" in request.headers:
+        if (
+            "x-api-key" in request.headers
+            or "authorization" in request.headers
+            or request.url.path.startswith("/auth/")
+        ):
             # A response to an authenticated request is that buyer's data: never
             # let a browser or a shared proxy keep a copy (pentest BP-08).
             response.headers["Cache-Control"] = "no-store"
@@ -386,13 +408,31 @@ def create_app(
             session.close()  # rolls back anything not committed
 
     api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+    # A session token from POST /auth/login, as "Authorization: Bearer <token>".
+    bearer_scheme = HTTPBearer(auto_error=False)
+    BearerDep = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)]
+
+    def _session_user(session: Session, token: str) -> AuthUser | None:
+        """The user of a live session: not signed out, not expired. One query."""
+        row = session.execute(
+            select(User.id, User.is_admin, User.is_support)
+            .join(AuthSession, AuthSession.user_id == User.id)
+            .where(
+                AuthSession.token_hash == auth.token_hash(token),
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > func.now(),
+            )
+        ).first()
+        return None if row is None else AuthUser(row.id, row.is_admin, row.is_support)
 
     def current_user(
         request: Request,
         key: Annotated[str | None, Depends(api_key_header)],
+        bearer: BearerDep,
     ) -> AuthUser:
-        if not key:
-            raise HTTPException(401, "Missing X-API-Key header")
+        """A signed-in buyer (session token) or a test tool (API key)."""
+        if not key and bearer is None:
+            raise HTTPException(401, "Sign in, or send an X-API-Key header")
         # A client that keeps presenting wrong keys is refused before the lookup,
         # so it can't keep guessing at full speed (pentest BP-03). Checked first:
         # answering 401 vs 200 after the limit would still confirm a guess.
@@ -408,12 +448,19 @@ def create_app(
         # A short session of its own, closed before this function returns, so
         # no connection is held while the request waits for its next thread.
         with make_session() as session:
-            found = session.scalar(select(User).where(User.api_key_hash == hash_key(key)))
-            user = None if found is None else AuthUser(found.id, found.is_admin, found.is_support)
+            if bearer is not None:
+                user = _session_user(session, bearer.credentials)
+            else:
+                found = session.scalar(select(User).where(User.api_key_hash == hash_key(key or "")))
+                user = (
+                    None if found is None else AuthUser(found.id, found.is_admin, found.is_support)
+                )
         if user is None:
             auth_failures.check(client)
+            if bearer is not None:
+                raise HTTPException(401, "Your session has ended. Please sign in again.")
             raise HTTPException(401, "Unknown API key")
-        wait = limiter.check(key)
+        wait = limiter.check(key if bearer is None and key else f"user:{user.id}")
         if wait is not None:
             RATE_LIMITED.inc()
             raise HTTPException(
@@ -426,9 +473,10 @@ def create_app(
     def optional_user(
         request: Request,
         key: Annotated[str | None, Depends(api_key_header)],
+        bearer: BearerDep,
     ) -> AuthUser | None:
-        """The buyer if a key was sent (a wrong key is still 401), else None."""
-        return current_user(request, key) if key else None
+        """The buyer if signed in or a key was sent (a wrong one is still 401), else None."""
+        return current_user(request, key, bearer) if key or bearer is not None else None
 
     def _require_flag(name: str, user: AuthUser) -> None:
         if not flags.is_on(name, user.id):
@@ -875,6 +923,201 @@ def create_app(
             _require_flag("shop", user)
         if body.promo_code:
             _require_flag("promo_codes", user)
+
+    # ------------------------------------------------------------ signing in
+
+    SIGNED_OUT: dict[int | str, dict[str, Any]] = {
+        401: {"model": Problem, "description": "Not signed in, or the session ended"}
+    }
+    TOO_MANY: dict[int | str, dict[str, Any]] = {
+        429: {"model": Problem, "description": "Too many attempts; see Retry-After"}
+    }
+
+    def _too_many(wait: float, detail: str) -> HTTPException:
+        AUTH_THROTTLED.inc()
+        return HTTPException(
+            429, detail, headers={"Retry-After": RateLimiter.retry_after_header(wait)}
+        )
+
+    def _client(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def _start_session(session: Session, user: User) -> SessionOut:
+        token, digest = auth.new_token()
+        expires = datetime.now(UTC) + timedelta(hours=settings.session_hours)
+        session.add(AuthSession(user_id=user.id, token_hash=digest, expires_at=expires))
+        return SessionOut(token=token, expires_at=expires, user=_account(user))
+
+    def _account(user: User) -> AccountOut:
+        return AccountOut(id=user.id, name=user.name, email=user.email, is_support=user.is_support)
+
+    def _require_session(bearer: HTTPAuthorizationCredentials | None) -> str:
+        if bearer is None:
+            raise HTTPException(401, "Sign in first: this needs a session, not an API key")
+        return bearer.credentials
+
+    @app.post(
+        "/auth/register",
+        status_code=201,
+        response_model=SessionOut,
+        responses={
+            **BAD_BODY,
+            409: {"model": Problem, "description": "An account with that email already exists"},
+            **TOO_MANY,
+        },
+        tags=["auth"],
+    )
+    @releases_connection
+    def register(body: RegisterIn, request: Request, session: SessionDep) -> SessionOut:
+        """Create an account and sign in. Passwords: 12 to 128 characters, not a
+        common one, and not the email address."""
+        wait = signups.check(_client(request))
+        if wait is not None:
+            raise _too_many(wait, "Too many new accounts from here; try again later")
+        email = auth.normalize_email(body.email)
+        problem = auth.password_problem(body.password, email)
+        if problem is not None:
+            raise HTTPException(400, problem)
+        if session.scalar(select(User.id).where(func.lower(User.email) == email)) is not None:
+            # Says the email is taken: sign-up can't avoid it, unlike sign-in.
+            # The sign-up limit per address keeps it from being a fast lookup.
+            raise HTTPException(409, "An account with that email already exists. Sign in instead.")
+        user = User(
+            name=body.name.strip(),
+            email=email,
+            password_hash=passwords.hash(body.password),
+            is_admin=False,
+            is_support=False,
+        )
+        session.add(user)
+        try:
+            session.flush()
+        except sa_exc.IntegrityError:
+            session.rollback()  # the same email, registered a moment ago
+            raise HTTPException(
+                409, "An account with that email already exists. Sign in instead."
+            ) from None
+        out = _start_session(session, user)
+        session.commit()
+        return out
+
+    @app.post(
+        "/auth/login",
+        response_model=SessionOut,
+        responses={
+            **BAD_BODY,
+            401: {"model": Problem, "description": "Email or password is incorrect"},
+            **TOO_MANY,
+        },
+        tags=["auth"],
+    )
+    @releases_connection
+    def login(body: LoginIn, request: Request, session: SessionDep) -> SessionOut:
+        """Sign in with an email and password. Returns a session token.
+
+        A wrong email and a wrong password get the same answer. After
+        LOGIN_FAILURES_PER_WINDOW wrong passwords for one email, that email is
+        refused (429) until the window passes; failures from one address are
+        limited too.
+        """
+        client = _client(request)
+        email = auth.normalize_email(body.email)
+        # Checked before the password, so a right guess past the limit isn't confirmed.
+        for limiter_, key in ((auth_failures, client), (login_failures, email)):
+            blocked = limiter_.peek(key)
+            if blocked is not None:
+                raise _too_many(blocked, "Too many failed sign-ins; try again later")
+        user = session.scalar(select(User).where(func.lower(User.email) == email))
+        if settings.has("login_enumeration"):
+            # Problem: login_enumeration. Different words for "no such account"
+            # and "wrong password", and no hash check for an unknown email (so
+            # it answers faster): either way, anyone can test who has an account.
+            if user is None or user.password_hash is None:
+                raise HTTPException(401, "No account with that email")
+            if not passwords.verify(user.password_hash, body.password):
+                login_failures.check(email)
+                raise HTTPException(401, "Wrong password")
+        elif not passwords.verify(user.password_hash if user else None, body.password):
+            login_failures.check(email)
+            auth_failures.check(client)
+            LOGIN_FAILURES.inc()
+            raise HTTPException(401, auth.LOGIN_FAILED)
+        assert user is not None and user.password_hash is not None
+        if passwords.needs_rehash(user.password_hash):
+            user.password_hash = passwords.hash(body.password)  # upgrade to today's cost
+        out = _start_session(session, user)
+        session.commit()
+        return out
+
+    @app.post("/auth/logout", status_code=204, responses=SIGNED_OUT, tags=["auth"])
+    @releases_connection
+    def logout(bearer: BearerDep, session: SessionDep) -> Response:
+        """End this session. The token stops working at once."""
+        token = _require_session(bearer)
+        found = session.scalars(
+            select(AuthSession).where(AuthSession.token_hash == auth.token_hash(token))
+        ).one_or_none()
+        if found is None:
+            # A token this server never issued. Signing out twice is fine (204);
+            # a made-up token is not a session at all.
+            raise HTTPException(401, "Your session has ended. Please sign in again.")
+        if found.revoked_at is None and not settings.has("session_survives_logout"):
+            found.revoked_at = func.now()
+            session.commit()
+        # Problem: session_survives_logout. The app forgets the token, but the
+        # server doesn't: a copy (a shared computer, a leaked log) still works.
+        return Response(status_code=204)
+
+    @app.get("/auth/me", response_model=AccountOut, responses=AUTH_RESPONSES, tags=["auth"])
+    @releases_connection
+    def me(user: UserDep, session: SessionDep) -> AccountOut:
+        """Who is signed in."""
+        found = session.get(User, user.id)
+        assert found is not None
+        return _account(found)
+
+    @app.post(
+        "/auth/password",
+        status_code=204,
+        responses={
+            **BAD_BODY,
+            **SIGNED_OUT,
+            403: {"model": Problem, "description": "The current password is wrong"},
+            **TOO_MANY,
+        },
+        tags=["auth"],
+    )
+    @releases_connection
+    def change_password(
+        body: PasswordChangeIn, bearer: BearerDep, request: Request, session: SessionDep
+    ) -> Response:
+        """Change your password. Every other session ends; this one stays signed in."""
+        token = _require_session(bearer)
+        user_auth = current_user(request, None, bearer)
+        user = session.get(User, user_auth.id)
+        assert user is not None
+        email = auth.normalize_email(user.email or "")
+        blocked = login_failures.peek(email)
+        if blocked is not None:
+            raise _too_many(blocked, "Too many failed sign-ins; try again later")
+        if not passwords.verify(user.password_hash, body.current_password):
+            login_failures.check(email)
+            raise HTTPException(403, "Your current password is wrong")
+        problem = auth.password_problem(body.new_password, email)
+        if problem is not None:
+            raise HTTPException(400, problem)
+        user.password_hash = passwords.hash(body.new_password)
+        session.execute(
+            update(AuthSession)
+            .where(
+                AuthSession.user_id == user.id,
+                AuthSession.token_hash != auth.token_hash(token),
+                AuthSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=func.now())
+        )
+        session.commit()
+        return Response(status_code=204)
 
     @app.get(
         "/flags",
@@ -1534,7 +1777,18 @@ def create_app(
 
     def openapi_with_optional_key() -> dict[str, Any]:
         schema = generate_openapi()
-        schema["paths"]["/flags"]["get"]["security"] = [{}, {"APIKeyHeader": []}]
+        # FastAPI lists the two ways to sign in as one requirement (both); they
+        # are alternatives (either), which OpenAPI writes as separate entries.
+        both: dict[str, list[str]] = {"APIKeyHeader": [], "HTTPBearer": []}
+        for operations in schema["paths"].values():
+            for operation in operations.values():
+                if isinstance(operation, dict) and operation.get("security") == [both]:
+                    operation["security"] = [{"APIKeyHeader": []}, {"HTTPBearer": []}]
+        schema["paths"]["/flags"]["get"]["security"] = [
+            {},
+            {"APIKeyHeader": []},
+            {"HTTPBearer": []},
+        ]
         return schema
 
     app.openapi = openapi_with_optional_key  # type: ignore[method-assign]

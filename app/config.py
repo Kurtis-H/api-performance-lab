@@ -25,6 +25,8 @@ KNOWN_BUGS: dict[str, str] = {
     "promo_race": "Promo uses are checked without a lock, so a one-use code is used many times",
     "unaudited_lookup": "Support lookups skip the audit log, so no one can see who looked at what",
     "double_refund": "Cancelling doesn't lock the order, so two cancels at once refund it twice",
+    "login_enumeration": "Sign-in says whether the email or the password was wrong",
+    "session_survives_logout": "Signing out doesn't end the session, so a copied token still works",
     "unenforced_flag": "Flags only hide features in the website; the API still allows them",
     "receipt_in_request": "Receipts are sent inside the order request: a mail outage fails orders",
 }
@@ -91,6 +93,15 @@ class Settings:
     otlp_endpoint: str = ""
     # Feature flags (app/flags.py) are re-read from the database this often.
     flags_refresh_seconds: float = 5.0
+    # Sign-in (app/auth.py). Argon2id cost: OWASP's minimum is 19 MiB, 2 passes.
+    password_hash_memory_kib: int = 19456
+    password_hash_time_cost: int = 2
+    session_hours: float = 12.0
+    # Wrong passwords for one account, then 429 until the window has passed.
+    login_failures_per_window: int = 5
+    login_failure_window_seconds: int = 900
+    # New accounts from one address per hour.
+    signups_per_hour: int = 20
     # Stand-in for the call to a payment provider while an order is placed.
     payment_delay_ms: int = 50
     # Stand-in for a heavy reporting query behind GET /events/{id}/stats.
@@ -133,6 +144,12 @@ class Settings:
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             flags_refresh_seconds=_float_env("FLAGS_REFRESH_SECONDS", 5.0),
+            password_hash_memory_kib=_int_env("PASSWORD_HASH_MEMORY_KIB", 19456),
+            password_hash_time_cost=_int_env("PASSWORD_HASH_TIME_COST", 2),
+            session_hours=_float_env("SESSION_HOURS", 12.0),
+            login_failures_per_window=_int_env("LOGIN_FAILURES_PER_WINDOW", 5),
+            login_failure_window_seconds=_int_env("LOGIN_FAILURE_WINDOW_SECONDS", 900),
+            signups_per_hour=_int_env("SIGNUPS_PER_HOUR", 20),
             payment_delay_ms=_int_env("PAYMENT_DELAY_MS", 50),
             stats_delay_ms=_int_env("STATS_DELAY_MS", 100),
             stats_ttl_seconds=_float_env("STATS_TTL_SECONDS", 5.0),

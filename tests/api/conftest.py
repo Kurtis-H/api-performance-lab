@@ -44,9 +44,11 @@ SUPPORT_KEYS = [f"key-support-{n}" for n in range(1, 7)]
 class _Users:
     """Hands out user API keys so tests don't share a rate-limit bucket.
 
-    Users 1-99 and then 151-249 are handed out here. 100-150 are reserved
-    for the concurrency test, which needs 50 buyers of its own, and 250-260
-    for tests that name their buyer (their own app, their own rate limits).
+    Users 1-59 and then 151-249 are handed out here. 60-99 are reserved for
+    the contract tests, whose fuzzed promo codes and sign-ins count against
+    their buyers' limits; 100-150 for the concurrency test, which needs 50
+    buyers of its own; and 250-260 for tests that name their buyer (their own
+    app, their own rate limits).
     """
 
     def __init__(self) -> None:
@@ -57,8 +59,8 @@ class _Users:
         with self._lock:
             n = self._next
             self._next += 1
-        if n >= 100:
-            n += 51  # skip the concurrency test's buyers
+        if n >= 60:
+            n += 91  # skip the contract tests' and the concurrency test's buyers
         if n >= 250:
             raise RuntimeError("Ran out of test users; raise SEED_USERS")
         return user_key(n)
@@ -78,6 +80,9 @@ def settings() -> Settings:
         # Read the flags once at startup: a flag test that turns the shop off
         # (in its own app) can't reach the shared server and fail other tests.
         flags_refresh_seconds=0,
+        # The sign-in tests make many accounts from one address; the sign-up
+        # limit has its own test (test_auth.py), with its own app.
+        signups_per_hour=0,
     )
 
 
