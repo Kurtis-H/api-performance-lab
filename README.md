@@ -26,9 +26,10 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [One-use code used many times](docs/problems/promo-race.md) | `promo_race` | a single-use code is used up to 20 times; its counter still reads 1 | 20-buyer contention test (pytest) |
 | [Unaudited support lookups](docs/problems/unaudited-lookup.md) | `unaudited_lookup` | support can read any buyer's orders and leave no record; every response still looks right | audit-log test (pytest) |
 | [Double refund](docs/problems/double-refund.md) | `double_refund` | 10 cancels at once all succeed: 10 refunds, and 40 shirts back in stock for an order of 4 | 10-cancel contention test (pytest) |
+| [Flag only hidden in the website](docs/problems/unenforced-flag.md) | `unenforced_flag` | with the shop flag off, the website hides it but the API still sells products to anyone who calls it | flag-off tests that call the API directly (pytest) |
 | [Receipt sent inside the request](docs/problems/receipt-in-request.md) | `receipt_in_request` | with the mail server down, 10 of 10 orders fail with 500 instead of 0; healthy mail hides it | mail-outage test (pytest) |
 
-Nine of the twelve don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Ten of the thirteen don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -249,6 +250,22 @@ The rules, each tested against a real SMTP server (aiosmtpd) in the test process
 The receipt test found a bug before merge: the cancel deadline was printed in the database's time zone with "UTC" after it, so a buyer was told 13:00 UTC for a deadline of 19:00 UTC. Times are now converted to UTC first.
 
 `emails_sent_total{kind}` and `email_failures_total` are on `/metrics`.
+
+## Feature flags
+
+Two features can be turned off or rolled out to a share of buyers: `shop` (buying products) and `promo_codes`. The flags are defined in code ([app/flags.py](app/flags.py)); admins change them but can't invent new ones.
+
+| Request | What it does |
+|---|---|
+| `GET /flags` | Which features are on for you. Send your key for your own answer; without one, a feature counts as on only at 100% |
+| `GET /admin/flags` | Each flag's state and rollout |
+| `PUT /admin/flags/{name}` `{"enabled": true, "rollout_percent": 20}` | Turn a flag on or off, or roll it out |
+
+The rules, each with a test:
+
+* **Sticky rollout.** A buyer's bucket is a hash of the flag's name and their id, so their answer never flips, in any API process. Raising the percent only adds buyers, and each flag picks its own buyers.
+* **The API enforces flags**, not just the website. With the shop off for a buyer, an order or quote with products is refused 403, in memory before any query. See [Flag only hidden in the website](docs/problems/unenforced-flag.md).
+* **Free to check.** Flags are kept in memory and re-read every `FLAGS_REFRESH_SECONDS` (5). A change applies at once in the process that made it, and within the refresh in the others (tested with two apps).
 
 ## Tracing
 

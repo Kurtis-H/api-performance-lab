@@ -75,6 +75,9 @@ def settings() -> Settings:
         # Many tests send wrong keys on purpose from the same address; the
         # failed-sign-in throttle has its own test (test_auth_throttle.py).
         auth_failures_per_minute=0,
+        # Read the flags once at startup: a flag test that turns the shop off
+        # (in its own app) can't reach the shared server and fail other tests.
+        flags_refresh_seconds=0,
     )
 
 
