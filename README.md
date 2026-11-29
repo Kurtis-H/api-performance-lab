@@ -276,6 +276,8 @@ Every seeded account uses `booking-demo-password`; support is `support@example.t
 | `POST /auth/logout` | Ends the session on the server (`204`); the token stops working at once |
 | `POST /auth/password` | Changes the password (needs the current one) and ends every other session |
 
+**[How I'd test a login](docs/testing-login.md)**: the answer to the most common QA interview question, with every case linked to its test here, in the apps and in the pentest.
+
 How it's built, and the test for each choice:
 
 | Choice | Why | Tested by |
