@@ -72,7 +72,7 @@ Ten of the thirteen don't show up in a normal load test at all. Each page explai
 | End to end | Postman collection run by Newman | A tester's walkthrough with 57 assertions |
 | Consumer contracts | [Pact](https://docs.pact.io/) | Replays the contracts [booking-web](https://github.com/Kurtis-H/booking-web) and [booking-mobile](https://github.com/Kurtis-H/booking-mobile) record, so a change that would break either app fails here first |
 | Load | k6 | Smoke, load, stress, spike, soak, race and flash-crowd scenarios. The traffic mix covers all 16 endpoints a buyer or support agent uses (browsing, flags, holds, the shop, quotes, orders, cancels, support lookups), each with a p95 threshold and a query budget |
-| Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, p95 latency more than doubles (judged on endpoints with at least 500 requests a run, where p95 is stable; the rest still have k6's absolute p95 thresholds), or an endpoint under load is missing from the baseline. CI prints each run as a ready baseline |
+| Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, p95 latency more than doubles (judged on endpoints with at least 500 requests in the baseline, where p95 is stable; the rest still have k6's absolute p95 thresholds), or an endpoint under load is missing from the baseline. CI prints each run as a ready baseline |
 | Self-check | `scripts/prove_problems.py` | Each problem's test passes when fixed **and fails when the problem is on** |
 | Monitoring | Prometheus + Grafana | Dashboard with a panel for each problem; k6 streams its own metrics in |
 

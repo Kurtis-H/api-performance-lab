@@ -122,16 +122,29 @@ def test_tolerance_is_configurable(tolerance: float) -> None:
     assert p95.ok is False
 
 
-def test_latency_on_a_small_sample_is_reported_not_judged() -> None:
-    # 100 requests: a p95 far past the limit is noise, not a regression.
-    small = k6_summary(p95=500.0)
-    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
-    findings = {f.metric: f for f in compare(extract(small), BASELINE)}
+def quiet(summary: dict) -> dict:
+    """The same run, for an endpoint that only gets 100 requests."""
+    summary["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
+    return summary
+
+
+def test_latency_on_a_quiet_endpoint_is_reported_not_judged() -> None:
+    # 100 requests in the baseline: a p95 past the limit is noise.
+    findings = {
+        f.metric: f
+        for f in compare(extract(quiet(k6_summary(p95=500.0))), extract(quiet(k6_summary())))
+    }
     latency = findings["p95_ms (too few requests to judge)"]
     assert latency.ok and latency.current == 500.0 and latency.limit is None
 
 
-def test_queries_are_judged_even_on_a_small_sample() -> None:
-    small = k6_summary(queries=3)
-    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
-    assert not {f.metric: f.ok for f in compare(extract(small), BASELINE)}["queries_max"]
+def test_a_slow_run_with_few_requests_on_a_busy_endpoint_is_still_judged() -> None:
+    # A build slow enough to complete only 100 requests must not escape the
+    # gate because of it: the baseline (500 requests) decides.
+    findings = {f.metric: f.ok for f in compare(extract(quiet(k6_summary(p95=3000.0))), BASELINE)}
+    assert findings["p95_ms"] is False
+
+
+def test_queries_are_judged_even_on_a_quiet_endpoint() -> None:
+    small = extract(quiet(k6_summary(queries=3)))
+    assert not {f.metric: f.ok for f in compare(small, extract(quiet(k6_summary())))}["queries_max"]

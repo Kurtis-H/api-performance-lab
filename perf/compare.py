@@ -8,7 +8,8 @@ Rules, per endpoint:
     counts don't depend on machine speed, so this gate has no noise.
   * p95 latency: fails when above baseline * (1 + tolerance) + slack_ms.
     CI machines vary, so this gate is deliberately loose. Endpoints with
-    fewer than MIN_REQUESTS_FOR_LATENCY requests are reported, not judged.
+    fewer than MIN_REQUESTS_FOR_LATENCY requests in the baseline are
+    reported, not judged.
   * error rate (whole run): fails when it rises more than 1 point.
   * coverage: an endpoint in the run but not in the baseline fails, so a new
     endpoint can't go ungated. Save a new baseline with --update.
@@ -26,8 +27,11 @@ from typing import Any
 DEFAULT_TOLERANCE = 1.0  # p95 may double...
 DEFAULT_SLACK_MS = 25.0  # ...plus this, so tiny numbers don't trip on noise
 # A p95 from a few hundred requests rests on a handful of slow ones, so it
-# moves a lot between identical runs. Below this many requests in either run,
-# p95 is reported but not judged; query counts are judged at any size.
+# moves a lot between identical runs. An endpoint with fewer than this many
+# requests in the *baseline* has its p95 reported but not judged. The baseline
+# decides, not this run: a slow build completes fewer requests, so judging by
+# this run's count would excuse exactly the regression the gate is for (CI's
+# missing-index proof caught that). Query counts are judged at any size.
 MIN_REQUESTS_FOR_LATENCY = 500
 ERROR_RATE_SLACK = 0.01
 
@@ -92,7 +96,7 @@ def compare(
             )
         )
         p95_limit = round(base["p95_ms"] * (1 + tolerance) + slack_ms, 1)
-        enough = min(base.get("requests", 0), now["requests"]) >= MIN_REQUESTS_FOR_LATENCY
+        enough = base.get("requests", 0) >= MIN_REQUESTS_FOR_LATENCY
         findings.append(
             Finding(
                 name,
