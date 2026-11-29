@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
+from app import flags as feature_flags
 from app import mail, shop, tracing
 from app.cache import TTLCache
 from app.config import Settings
@@ -62,6 +63,8 @@ from app.schemas import (
     EventOut,
     EventPage,
     EventStats,
+    FlagIn,
+    FlagOut,
     HealthOut,
     HoldIn,
     HoldOut,
@@ -241,6 +244,7 @@ def create_app(
         connect_timeout_s=settings.db_connect_timeout_s,
     )
     make_session: sessionmaker = make_sessionmaker(engine)
+    flags = feature_flags.Flags(engine, settings.flags_refresh_seconds)
     tracer_provider = tracing.make_provider(settings.otlp_endpoint, span_exporter)
     tracer = tracer_provider.get_tracer("booking-api") if tracer_provider else None
     if tracer is not None:
@@ -263,6 +267,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         init_db(engine, with_seat_index=not settings.has("missing_index"))
+        feature_flags.create_table(engine)
+        flags.start()
         sender = (
             mail.Sender(
                 engine, settings.smtp_host, settings.smtp_port, settings.mail_interval_seconds
@@ -275,6 +281,7 @@ def create_app(
         yield
         if sender is not None:
             sender.stop()
+        flags.stop()
         if tracer_provider is not None:
             tracer_provider.shutdown()  # sends any spans still batched
         engine.dispose()
@@ -415,6 +422,19 @@ def create_app(
                 headers={"Retry-After": RateLimiter.retry_after_header(wait)},
             )
         return user
+
+    def optional_user(request: Request) -> AuthUser | None:
+        """The buyer if a key was sent (a wrong key is still 401), else None.
+
+        Reads the header itself rather than through api_key_header, so the
+        route's OpenAPI security can say the key is optional (openapi_extra).
+        """
+        key = request.headers.get("x-api-key")
+        return current_user(request, key) if key else None
+
+    def _require_flag(name: str, user: AuthUser) -> None:
+        if not flags.is_on(name, user.id):
+            raise HTTPException(403, f"{feature_flags.FLAGS[name]} isn't available to you yet")
 
     def admin_user(user: Annotated[AuthUser, Depends(current_user)]) -> AuthUser:
         if not user.is_admin:
@@ -659,6 +679,7 @@ def create_app(
         responses={
             **AUTH_RESPONSES,
             **BAD_BODY,
+            403: {"model": Problem, "description": "The shop or promo codes are off for you"},
             404: {"model": Problem, "description": "A seat or product does not exist"},
             409: {
                 "model": Problem,
@@ -678,6 +699,7 @@ def create_app(
         seat_ids = sorted(set(body.seat_ids))
         if len(seat_ids) != len(body.seat_ids):
             raise HTTPException(409, "The same seat is listed twice")
+        _check_flags(body, user)
 
         seats: list[Seat] = []
         # When each event starts, for the order's cancellation deadline. It
@@ -794,6 +816,7 @@ def create_app(
         responses={
             **AUTH_RESPONSES,
             **BAD_BODY,
+            403: {"model": Problem, "description": "The shop or promo codes are off for you"},
             404: {"model": Problem, "description": "A seat or product does not exist"},
             409: {
                 "model": Problem,
@@ -809,6 +832,7 @@ def create_app(
         Checks products, stock and the promo code the way an order does. Seats
         only have to exist: whether they're still free is settled when you buy.
         """
+        _check_flags(body, user)
         seat_ids = sorted(set(body.seat_ids))
         seats = list(session.scalars(select(Seat).where(Seat.id.in_(seat_ids)))) if seat_ids else []
         if len(seats) != len(body.seat_ids):
@@ -842,6 +866,76 @@ def create_app(
                 select(Product).where(Product.event_id == event_id).order_by(Product.id)
             )
         ]
+
+    def _check_flags(body: OrderIn, user: AuthUser) -> None:
+        # Checked in memory, before any query: refused orders cost nothing.
+        if settings.has("unenforced_flag"):
+            # Problem: unenforced_flag. The flags are reported to the website,
+            # which hides what's off, but the API doesn't check them.
+            return
+        if body.products:
+            _require_flag("shop", user)
+        if body.promo_code:
+            _require_flag("promo_codes", user)
+
+    @app.get(
+        "/flags",
+        responses={401: {"model": Problem, "description": "Unknown API key"}},
+        tags=["flags"],
+        # The key is optional here: no key gets the answer for any visitor.
+        openapi_extra={"security": [{}, {"APIKeyHeader": []}]},
+    )
+    def my_flags(
+        user: Annotated[AuthUser | None, Depends(optional_user)],
+    ) -> dict[str, bool]:
+        """Which features are on for you (or, without a key, for any visitor).
+
+        Send your key to get your own answer: a feature being rolled out to
+        some buyers is on for you only if you're one of them.
+        """
+        user_id = user.id if user else None
+        return {flag.name: flags.is_on(flag.name, user_id) for flag in flags.all()}
+
+    @app.get(
+        "/admin/flags",
+        response_model=list[FlagOut],
+        responses={**AUTH_RESPONSES, 403: {"model": Problem, "description": "Not an admin"}},
+        tags=["admin"],
+    )
+    def list_flags(_admin: Annotated[AuthUser, Depends(admin_user)]) -> list[FlagOut]:
+        return [_flag_out(flag) for flag in flags.all()]
+
+    @app.put(
+        "/admin/flags/{name}",
+        response_model=FlagOut,
+        responses={
+            **AUTH_RESPONSES,
+            **BAD_BODY,
+            403: {"model": Problem, "description": "Not an admin"},
+            404: {"model": Problem, "description": "No such flag"},
+        },
+        tags=["admin"],
+    )
+    def set_flag(
+        name: Annotated[str, Path(max_length=40)],
+        body: FlagIn,
+        _admin: Annotated[AuthUser, Depends(admin_user)],
+    ) -> FlagOut:
+        """Turn a feature on or off, or roll it out to a share of buyers.
+
+        Raising the percent only adds buyers: everyone who had it keeps it.
+        """
+        if name not in feature_flags.FLAGS:
+            raise HTTPException(404, "No such flag")
+        return _flag_out(flags.set(name, body.enabled, body.rollout_percent))
+
+    def _flag_out(flag: feature_flags.Flag) -> FlagOut:
+        return FlagOut(
+            name=flag.name,
+            description=feature_flags.FLAGS[flag.name],
+            enabled=flag.enabled,
+            rollout_percent=flag.rollout_percent,
+        )
 
     @app.get("/products", response_model=list[ProductOut], tags=["shop"])
     @releases_connection

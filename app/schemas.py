@@ -352,3 +352,17 @@ class Problem(BaseModel):
 class HealthOut(BaseModel):
     status: str
     bugs: list[str]
+
+
+class FlagOut(BaseModel):
+    name: str
+    description: str
+    enabled: bool
+    # The share of signed-in buyers who get it, when enabled. At 100 everyone
+    # does, including visitors who aren't signed in.
+    rollout_percent: int
+
+
+class FlagIn(StrictModel):
+    enabled: bool
+    rollout_percent: int = Field(ge=0, le=100)

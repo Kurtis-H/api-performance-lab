@@ -25,6 +25,7 @@ KNOWN_BUGS: dict[str, str] = {
     "promo_race": "Promo uses are checked without a lock, so a one-use code is used many times",
     "unaudited_lookup": "Support lookups skip the audit log, so no one can see who looked at what",
     "double_refund": "Cancelling doesn't lock the order, so two cancels at once refund it twice",
+    "unenforced_flag": "Flags only hide features in the website; the API still allows them",
     "receipt_in_request": "Receipts are sent inside the order request: a mail outage fails orders",
 }
 
@@ -88,6 +89,8 @@ class Settings:
     # Tracing (app/tracing.py): OTLP over HTTP to this collector, such as
     # http://jaeger:4318. Empty turns tracing off.
     otlp_endpoint: str = ""
+    # Feature flags (app/flags.py) are re-read from the database this often.
+    flags_refresh_seconds: float = 5.0
     # Stand-in for the call to a payment provider while an order is placed.
     payment_delay_ms: int = 50
     # Stand-in for a heavy reporting query behind GET /events/{id}/stats.
@@ -129,6 +132,7 @@ class Settings:
             smtp_port=_int_env("SMTP_PORT", 25),
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+            flags_refresh_seconds=_float_env("FLAGS_REFRESH_SECONDS", 5.0),
             payment_delay_ms=_int_env("PAYMENT_DELAY_MS", 50),
             stats_delay_ms=_int_env("STATS_DELAY_MS", 100),
             stats_ttl_seconds=_float_env("STATS_TTL_SECONDS", 5.0),
