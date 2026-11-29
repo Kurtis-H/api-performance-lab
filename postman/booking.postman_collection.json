@@ -829,6 +829,385 @@
       ]
     },
     {
+      "name": "Card checkout",
+      "description": "Paying by test card, with a shipping address for merch. Card checkout starts off, so the folder turns it on and back off.",
+      "item": [
+        {
+          "name": "Turn card checkout on (admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"card checkout is on for everyone\", () => pm.expect([pm.response.json().enabled, pm.response.json().rollout_percent]).to.eql([true, 100]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/flags/card_checkout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "flags",
+                "card_checkout"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"enabled\": true, \"rollout_percent\": 100}"
+            }
+          }
+        },
+        {
+          "name": "Add merch to ship (admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 201\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"shipMerchId\", pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/products",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "products"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\": \"Checkout poster\", \"category\": \"merch\", \"price_cents\": 1200}"
+            }
+          }
+        },
+        {
+          "name": "An order needs a card",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"says so\", () => pm.expect(pm.response.json().detail).to.eql(\"Add a card to pay with.\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [{\"product_id\": {{shipMerchId}}, \"quantity\": 1}],\n  \"shipping_address\": {\"name\": \"Ada Lovelace\", \"line1\": \"1 Main St\", \"city\": \"Eagle Mountain\", \"state\": \"ut\", \"postal_code\": \"84005\"}\n}"
+            }
+          }
+        },
+        {
+          "name": "Merch needs a shipping address",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"says so\", () => pm.expect(pm.response.json().detail).to.eql(\"Add a shipping address for the merch.\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [{\"product_id\": {{shipMerchId}}, \"quantity\": 1}],\n  \"payment\": {\"number\": \"4242 4242 4242 4242\", \"exp_month\": 12, \"exp_year\": 2034, \"cvc\": \"123\"}\n}"
+            }
+          }
+        },
+        {
+          "name": "A declined card places no order",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 402\", () => pm.response.to.have.status(402));",
+                  "pm.test(\"says it was declined\", () => pm.expect(pm.response.json().detail).to.include(\"declined\"));",
+                  "pm.test(\"never repeats the number\", () => pm.expect(pm.response.text()).to.not.include(\"4000000000000002\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [{\"product_id\": {{shipMerchId}}, \"quantity\": 1}],\n  \"payment\": {\"number\": \"4000 0000 0000 0002\", \"exp_month\": 12, \"exp_year\": 2034, \"cvc\": \"123\"},\n  \"shipping_address\": {\"name\": \"Ada Lovelace\", \"line1\": \"1 Main St\", \"city\": \"Eagle Mountain\", \"state\": \"ut\", \"postal_code\": \"84005\"}\n}"
+            }
+          }
+        },
+        {
+          "name": "Only test cards are taken",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
+                  "pm.test(\"says to use a test card\", () => pm.expect(pm.response.json().detail).to.include(\"only takes test cards\"));",
+                  "pm.test(\"never repeats the number\", () => pm.expect(pm.response.text()).to.not.include(\"4111111111111111\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [{\"product_id\": {{shipMerchId}}, \"quantity\": 1}],\n  \"payment\": {\"number\": \"4111 1111 1111 1111\", \"exp_month\": 12, \"exp_year\": 2034, \"cvc\": \"123\"},\n  \"shipping_address\": {\"name\": \"Ada Lovelace\", \"line1\": \"1 Main St\", \"city\": \"Eagle Mountain\", \"state\": \"ut\", \"postal_code\": \"84005\"}\n}"
+            }
+          }
+        },
+        {
+          "name": "Pay with a test card, shipped to Utah",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 201\", () => pm.response.to.have.status(201));",
+                  "const order = pm.response.json();",
+                  "pm.test(\"paid by Visa ending 4242\", () => pm.expect(order.payment).to.eql({brand: \"visa\", last4: \"4242\"}));",
+                  "pm.test(\"shipped to the address, state in capitals\", () => pm.expect([order.shipping_address.state, order.shipping_address.country]).to.eql([\"UT\", \"US\"]));",
+                  "pm.test(\"never shows the card number or code\", () => { pm.expect(pm.response.text()).to.not.include(\"4242424242424242\"); pm.expect(pm.response.text()).to.not.include(\"\\\"cvc\\\"\"); });",
+                  "pm.collectionVariables.set(\"cardOrderId\", order.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"products\": [{\"product_id\": {{shipMerchId}}, \"quantity\": 1}],\n  \"payment\": {\"number\": \"4242 4242 4242 4242\", \"exp_month\": 12, \"exp_year\": 2034, \"cvc\": \"123\"},\n  \"shipping_address\": {\"name\": \"Ada Lovelace\", \"line1\": \"1 Main St\", \"city\": \"Eagle Mountain\", \"state\": \"ut\", \"postal_code\": \"84005\"}\n}"
+            }
+          }
+        },
+        {
+          "name": "The order shows how it was paid",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"brand and last four only\", () => pm.expect(pm.response.json().payment).to.eql({brand: \"visa\", last4: \"4242\"}));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{buyerKey}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders/{{cardOrderId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "orders",
+                "{{cardOrderId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Turn card checkout off again (admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"card checkout is off, as a new API starts\", () => pm.expect(pm.response.json().enabled).to.eql(false));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{adminKey}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/flags/card_checkout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "flags",
+                "card_checkout"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"enabled\": false, \"rollout_percent\": 100}"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Sign in",
       "item": [
         {
@@ -1426,6 +1805,14 @@
     },
     {
       "key": "token",
+      "value": ""
+    },
+    {
+      "key": "shipMerchId",
+      "value": ""
+    },
+    {
+      "key": "cardOrderId",
       "value": ""
     }
   ]

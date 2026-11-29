@@ -8,12 +8,15 @@ codes, content types and body schemas, and never a 5xx.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Iterator
 
+import httpx
 import pytest
 import schemathesis
 from hypothesis import HealthCheck, settings
 from schemathesis.specs.openapi.checks import positive_data_acceptance
 
+from app import payments
 from app.seed import user_key
 from tests.api.conftest import EXTRA_ADMIN_KEYS, SUPPORT_KEYS
 
@@ -87,3 +90,77 @@ def test_api_matches_its_contract(case) -> None:
         )
     else:
         case.call_and_validate(headers={"X-API-Key": key})
+
+
+# Card checkout is off on the shared server, as it is on a fresh API, so the
+# run above never reaches the card and address checks. This one fuzzes orders
+# with it on. A schema-valid card can still be refused (the schema can't
+# express the Luhn check or the test-card list), so a 400 is fine when it
+# says why, as the password rules are, and no response may repeat the number.
+CHECKOUT_MESSAGES = {
+    "Add a card to pay with.",
+    "Enter the card number: 12 to 19 digits.",
+    "That card number isn't valid. Check it and try again.",
+    payments.TEST_CARDS_ONLY,
+    "That card has expired. Check the expiry date.",
+    "Check the expiry year.",
+    "Enter the 3-digit security code.",
+    "Enter the 4-digit security code.",
+    "Enter a two-letter US state code, such as UT.",
+    "Enter a ZIP code: 12345 or 12345-6789.",
+    "Add a shipping address for the merch.",
+    "Only merch is shipped: leave out the shipping address for this order.",
+}
+
+
+@schemathesis.check
+def checkout_rejections_say_why(ctx, response, case) -> None:
+    # Registered checks run on every operation: this one is about orders only.
+    is_order = case.method == "POST" and case.path == "/orders"
+    if is_order and response.status_code == 400 and isinstance(case.body, dict):
+        assert response.json().get("detail") in CHECKOUT_MESSAGES, response.text
+
+
+@schemathesis.check
+def card_numbers_are_never_echoed(ctx, response, case) -> None:
+    body = case.body if isinstance(case.body, dict) else {}
+    payment = body.get("payment")
+    number = payment.get("number") if isinstance(payment, dict) else None
+    if isinstance(number, str):
+        digits = payments.normalize(number)
+        if len(digits) >= 8:
+            assert digits not in response.text and number not in response.text, response.text
+
+
+@pytest.fixture
+def card_checkout_on(client: httpx.Client) -> Iterator[None]:
+    def set_to(on: bool) -> None:
+        client.put(
+            "/admin/flags/card_checkout",
+            headers={"X-API-Key": next(_admin_keys)},
+            json={"enabled": on, "rollout_percent": 100},
+        ).raise_for_status()
+
+    set_to(True)
+    try:
+        yield
+    finally:
+        set_to(False)
+
+
+@schema.include(path="/orders", method="POST").parametrize()
+@settings(
+    max_examples=60,
+    deadline=None,
+    suppress_health_check=[
+        HealthCheck.too_slow,
+        HealthCheck.filter_too_much,
+        HealthCheck.function_scoped_fixture,
+    ],
+)
+def test_orders_match_their_contract_with_card_checkout_on(case, card_checkout_on) -> None:
+    case.call_and_validate(
+        headers={"X-API-Key": next(_user_keys)},
+        excluded_checks=[positive_data_acceptance],
+        additional_checks=[checkout_rejections_say_why, card_numbers_are_never_echoed],
+    )

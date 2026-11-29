@@ -37,8 +37,10 @@ from app.schemas import (
     OrderItemOut,
     OrderOut,
     OrderProductOut,
+    PaymentOut,
     Problem,
     ProductOut,
+    ShippingAddressOut,
     SimpleEventIn,
 )
 
@@ -275,6 +277,24 @@ def _order_out(order: Order, parts: OrderParts) -> OrderOut:
         cancel_by=parts.cancel_by,
         cancelled_at=order.cancelled_at,
         refund_cents=order.refund_cents,
+        payment=(
+            PaymentOut(brand=order.payment_brand, last4=order.payment_last4)
+            if order.payment_brand and order.payment_last4
+            else None
+        ),
+        shipping_address=(
+            ShippingAddressOut(
+                name=order.ship_name,
+                line1=order.ship_line1 or "",
+                line2=order.ship_line2,
+                city=order.ship_city or "",
+                state=order.ship_state or "",
+                postal_code=order.ship_postal_code or "",
+                country=order.ship_country or "US",
+            )
+            if order.ship_name
+            else None
+        ),
     )
 
 

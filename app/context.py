@@ -30,12 +30,14 @@ class Context:
     stats_cache: TTLCache[EventStats]
     debug_buffer: list[Any] | deque[Any]
     # Limits (app/ratelimit.py): wrong sign-ins per address, per account and
-    # address, and per account; sign-ups per address; wrong promo codes per buyer.
+    # address, and per account; sign-ups per address; wrong promo codes and
+    # refused cards per buyer.
     auth_failures: RateLimiter
     login_failures: RateLimiter
     account_failures: RateLimiter
     signups: RateLimiter
     promo_failures: RateLimiter
+    card_failures: RateLimiter
     # Dependencies and the helpers more than one area uses.
     get_session: Callable[..., Any]
     current_user: Callable[..., Any]
@@ -45,5 +47,6 @@ class Context:
     paging_dep: Callable[..., Any]
     bearer_scheme: HTTPBearer
     require_flag: Callable[..., None]
+    flag_on: Callable[..., bool]
     cancel: Callable[..., Any]
     lock_order: Callable[..., Any]

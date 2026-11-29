@@ -213,6 +213,10 @@ jobs:
           echo $! > api.pid
           for i in $(seq 1 120); do curl -sf localhost:8000/health >/dev/null && break; sleep 1; done
           RATE=20 DURATION=30s LOGIN_P95_MS=500 k6 run --quiet perf/k6/login.js
+      - name: Card checkout under load, with card testing on one buyer
+        # Same API as the step above. The script turns card checkout on for the
+        # run and back off after; only test cards are used.
+        run: RATE=20 DURATION=30s CHECKOUT_P95_MS=500 k6 run --quiet perf/k6/checkout.js
       - name: Prove the gate catches a regression (missing index)
         run: |
           kill "$(cat api.pid)"; sleep 2

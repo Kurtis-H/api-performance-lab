@@ -173,7 +173,14 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
         ).raise_for_status()
         return account
 
+    def card_checkout_on() -> State:
+        # On for everyone while the interaction runs; put back off after it
+        # (TEARDOWNS), as the API starts.
+        _set_card_checkout(client, True)
+        return {}
+
     return {
+        "card checkout is on": card_checkout_on,
         "events exist": lambda: {},  # the seed data has them
         "an event with available seats exists": available,
         "a seat has already been sold": sold,
@@ -193,9 +200,21 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
     }
 
 
+def _set_card_checkout(client: httpx.Client, on: bool) -> None:
+    client.put(
+        "/admin/flags/card_checkout",
+        headers=ADMIN,
+        json={"enabled": on, "rollout_percent": 100},
+    ).raise_for_status()
+
+
 @pytest.fixture(scope="module")
 def state_url(client: httpx.Client) -> Iterator[str]:
     handlers = states(client)
+    # What to undo after an interaction, for states that change more than data.
+    teardowns: dict[str, Callable[[], None]] = {
+        "card checkout is on": lambda: _set_card_checkout(client, False),
+    }
     unknown: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -209,6 +228,8 @@ def state_url(client: httpx.Client) -> Iterator[str]:
                     self.send_error(500, f"unknown provider state {data['state']!r}")
                     return
                 body = handler()
+            elif data.get("action") == "teardown" and data.get("state") in teardowns:
+                teardowns[data["state"]]()
             payload = json.dumps(body).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -222,8 +243,11 @@ def state_url(client: httpx.Client) -> Iterator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}/state"
-    server.shutdown()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/state"
+    finally:
+        server.shutdown()
+        _set_card_checkout(client, False)
     assert not unknown, f"consumers asked for states this API doesn't set up: {unknown}"
 
 

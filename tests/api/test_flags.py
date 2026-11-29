@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from app.config import Settings
-from app.flags import bucket
+from app.flags import bucket, reset_to_defaults
 from app.keys import hash_key
 from app.main import create_app
 from app.seed import ADMIN_KEY
@@ -32,7 +32,7 @@ def own_app(settings: Settings, engine: Engine) -> Iterator[TestClient]:
             yield api
     finally:
         with engine.begin() as conn:
-            conn.execute(text("UPDATE feature_flags SET enabled = true, rollout_percent = 100"))
+            reset_to_defaults(conn)
 
 
 def set_flag(api: TestClient | httpx.Client, name: str, enabled: bool, percent: int = 100) -> Any:
@@ -73,12 +73,19 @@ def seat_and_merch(client: httpx.Client) -> tuple[int, int]:
     return seat, merch["id"]
 
 
-def test_everything_is_on_by_default(client: httpx.Client) -> None:
-    assert client.get("/flags").json() == {"shop": True, "promo_codes": True}
+def test_flags_start_on_except_card_checkout(client: httpx.Client) -> None:
+    # Card checkout needs clients that send a card, so it's rolled out by an
+    # admin rather than on for everyone the moment the API ships.
+    assert client.get("/flags").json() == {
+        "shop": True,
+        "promo_codes": True,
+        "card_checkout": False,
+    }
     listed = client.get("/admin/flags", headers=ADMIN).json()
     assert [(f["name"], f["enabled"], f["rollout_percent"]) for f in listed] == [
         ("shop", True, 100),
         ("promo_codes", True, 100),
+        ("card_checkout", False, 100),
     ]
 
 

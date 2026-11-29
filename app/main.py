@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -103,6 +105,9 @@ def create_app(
     promo_failures = RateLimiter(
         settings.promo_failures_per_window, window_seconds=settings.promo_failure_window_seconds
     )
+    card_failures = RateLimiter(
+        settings.card_failures_per_window, window_seconds=settings.card_failure_window_seconds
+    )
     stats_cache: TTLCache[EventStats] = TTLCache(
         settings.stats_ttl_seconds, single_flight=not settings.has("cache_stampede")
     )
@@ -162,6 +167,20 @@ def create_app(
     # Handlers are looked up by exception class, so each one is registered.
     for error in DATABASE_UNAVAILABLE_ERRORS:
         app.add_exception_handler(error, database_unavailable)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """FastAPI's 422, without the values that were sent.
+
+        By default each error repeats the value that failed ("input"), which
+        would send a mistyped card number or password straight back, and into
+        any log or proxy that records responses. Where and why is enough.
+        """
+        errors = [
+            {key: value for key, value in error.items() if key not in ("input", "url")}
+            for error in exc.errors()
+        ]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -308,6 +327,9 @@ def create_app(
         """The buyer if signed in or a key was sent (a wrong one is still 401), else None."""
         return current_user(request, key, bearer) if key or bearer is not None else None
 
+    def _flag_on(name: str, user: AuthUser) -> bool:
+        return flags.is_on(name, user.id)
+
     def _require_flag(name: str, user: AuthUser) -> None:
         if not flags.is_on(name, user.id):
             raise HTTPException(403, f"{feature_flags.FLAGS[name]} isn't available to you yet")
@@ -409,7 +431,9 @@ def create_app(
         paging_dep=paging_dep,
         passwords=passwords,
         promo_failures=promo_failures,
+        card_failures=card_failures,
         require_flag=_require_flag,
+        flag_on=_flag_on,
         settings=settings,
         signups=signups,
         stats_cache=stats_cache,

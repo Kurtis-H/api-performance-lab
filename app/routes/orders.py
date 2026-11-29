@@ -1,5 +1,7 @@
 """Buying: orders, quotes and promo codes, and cancelling an order."""
 
+import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -7,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app import shop
+from app import payments, shop
 from app.api_common import (
     AUTH_RESPONSES,
     BAD_BODY,
@@ -47,6 +49,8 @@ from app.schemas import (
     OrderProductOut,
     Problem,
     Quote,
+    QuoteIn,
+    ShippingAddressIn,
 )
 
 
@@ -57,7 +61,63 @@ def add_routes(app: FastAPI, c: Context) -> None:
     cancel = c.cancel
     lock_order = c.lock_order
     promo_failures = c.promo_failures
+    card_failures = c.card_failures
+    flag_on = c.flag_on
     settings = c.settings
+
+    def _cards_allowed(user: AuthUser) -> None:
+        """Refuse every card for a while once a buyer has had too many refused:
+        card testing, where a list of stolen numbers is tried one by one. Checked
+        before the card is, so a good number after the limit isn't confirmed."""
+        blocked = card_failures.peek(str(user.id))
+        if blocked is not None:
+            payments.PAYMENTS.labels("blocked").inc()
+            raise HTTPException(
+                429,
+                "Too many cards were refused. Please wait before trying another.",
+                headers={"Retry-After": RateLimiter.retry_after_header(blocked)},
+            )
+
+    def _refuse_card(user: AuthUser, status: int, message: str) -> HTTPException:
+        card_failures.check(str(user.id))
+        return HTTPException(status, message)
+
+    def _checkout(body: OrderIn, user: AuthUser) -> Checkout:
+        """The card and address to use, checked in memory before any query.
+
+        With card checkout on for this buyer, a card is required. With it off,
+        sending one is refused like any other switched-off feature.
+        """
+        if not flag_on("card_checkout", user):
+            if body.payment is not None or body.shipping_address is not None:
+                _require_flag("card_checkout", user)
+            return Checkout(card=None, address=None)
+        if body.payment is None:
+            raise HTTPException(400, "Add a card to pay with.")
+        _cards_allowed(user)
+        card = payments.Card(
+            number=body.payment.number,
+            exp_month=body.payment.exp_month,
+            exp_year=body.payment.exp_year,
+            cvc=body.payment.cvc,
+        )
+        problem = payments.card_problem(card)
+        if problem is not None:
+            payments.PAYMENTS.labels("invalid").inc()
+            raise _refuse_card(user, 400, problem)
+        address = _address(body.shipping_address) if body.shipping_address else None
+        return Checkout(card=card, address=address)
+
+    def _charge(checkout: Checkout, user: AuthUser, amount_cents: int) -> payments.Charge | None:
+        if checkout.card is None:
+            _charge_payment(settings)  # the stand-in for orders without card checkout
+            return None
+        try:
+            return payments.charge(checkout.card, amount_cents, settings.payment_delay_ms)
+        except HTTPException as refused:
+            if refused.status_code == 402:
+                raise _refuse_card(user, 402, str(refused.detail)) from None
+            raise
 
     def _promo_allowed(user: AuthUser, code: str | None) -> None:
         """Refuse every promo code for a while once a buyer has had too many
@@ -90,13 +150,26 @@ def add_routes(app: FastAPI, c: Context) -> None:
         response_model=OrderOut,
         responses={
             **AUTH_RESPONSES,
-            **BAD_BODY,
-            403: {"model": Problem, "description": "The shop or promo codes are off for you"},
+            400: {
+                "model": Problem,
+                "description": "Body is not valid JSON, or the card or shipping address "
+                "can't be used (the reason is given)",
+            },
+            402: {"model": Problem, "description": "The card was declined"},
+            403: {
+                "model": Problem,
+                "description": "The shop, promo codes or card checkout are off for you",
+            },
             404: {"model": Problem, "description": "A seat or product does not exist"},
             409: {
                 "model": Problem,
                 "description": "A seat is taken, a product is out of stock, a limit is hit, "
                 "or the promo code can't be used",
+            },
+            429: {"model": Problem, "description": "Too many cards or promo codes refused"},
+            502: {
+                "model": Problem,
+                "description": "The payment service failed; nothing was charged",
             },
         },
         tags=["orders"],
@@ -105,6 +178,11 @@ def add_routes(app: FastAPI, c: Context) -> None:
     def create_order(body: OrderIn, user: UserDep, session: SessionDep) -> OrderOut:
         """Buy seats, products or both, with an optional promo code.
 
+        With card checkout on for you (the card_checkout flag), pay with a test
+        card, and give a shipping address when the order has merch. Only test
+        cards are taken (docs/payments.md); the card's number, expiry and
+        security code are never stored.
+
         Rows are locked in one order everywhere (seats, the buyer, products,
         then the promo code), so orders and holds can't deadlock.
         """
@@ -112,6 +190,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         if len(seat_ids) != len(body.seat_ids):
             raise HTTPException(409, "The same seat is listed twice")
         _check_flags(body, user)
+        checkout = _checkout(body, user)
 
         seats: list[Seat] = []
         # When each event starts, for the order's cancellation deadline. It
@@ -149,8 +228,10 @@ def add_routes(app: FastAPI, c: Context) -> None:
         shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
         promo = _find_promo(session, user, body.promo_code, lock=not settings.has("promo_race"))
         priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
+        if checkout.card is not None:
+            _check_shipping(checkout, lines)
 
-        _charge_payment(settings)
+        charge = _charge(checkout, user, priced.total_cents)
         if seat_ids and settings.has("race"):
             session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
         else:
@@ -170,6 +251,15 @@ def add_routes(app: FastAPI, c: Context) -> None:
             promo_code=promo.code if promo else None,
             reference=new_reference(),
         )
+        if charge is not None:
+            order.payment_brand = charge.brand
+            order.payment_last4 = charge.last4
+            order.payment_charge_id = charge.charge_id
+        if checkout.address is not None:
+            a = checkout.address
+            order.ship_name, order.ship_line1, order.ship_line2 = a.name, a.line1, a.line2
+            order.ship_city, order.ship_state = a.city, a.state
+            order.ship_postal_code, order.ship_country = a.postal_code, a.country
         session.add(order)
         session.flush()
         session.add_all(
@@ -238,7 +328,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         tags=["orders"],
     )
     @releases_connection
-    def quote(body: OrderIn, user: UserDep, session: SessionDep) -> Quote:
+    def quote(body: QuoteIn, user: UserDep, session: SessionDep) -> Quote:
         """What this order would cost, with the promo code applied, without placing it.
 
         Checks products, stock and the promo code the way an order does. Seats
@@ -262,7 +352,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
             promo_code=promo.code if promo else None,
         )
 
-    def _check_flags(body: OrderIn, user: AuthUser) -> None:
+    def _check_flags(body: OrderIn | QuoteIn, user: AuthUser) -> None:
         # Checked in memory, before any query: refused orders cost nothing.
         if settings.has("unenforced_flag"):
             # Problem: unenforced_flag. The flags are reported to the website,
@@ -333,3 +423,42 @@ def add_routes(app: FastAPI, c: Context) -> None:
         parts = cancel(session, order, enforce_deadline=True)
         session.commit()
         return _order_out(order, parts)
+
+
+@dataclass(frozen=True)
+class Checkout:
+    card: payments.Card | None
+    address: ShippingAddressIn | None
+
+
+ZIP = re.compile(r"^\d{5}(-\d{4})?$")
+
+
+def _address(given: ShippingAddressIn) -> ShippingAddressIn:
+    """The address tidied (spaces trimmed, state in capitals), or 400 saying what's wrong."""
+    state = given.state.strip().upper()
+    if state not in payments.US_STATES:
+        raise HTTPException(400, "Enter a two-letter US state code, such as UT.")
+    postal = given.postal_code.strip()
+    if not ZIP.match(postal):
+        raise HTTPException(400, "Enter a ZIP code: 12345 or 12345-6789.")
+    return ShippingAddressIn(
+        name=given.name.strip(),
+        line1=given.line1.strip(),
+        line2=(given.line2.strip() or None) if given.line2 else None,
+        city=given.city.strip(),
+        state=state,
+        postal_code=postal,
+        country=given.country,
+    )
+
+
+def _check_shipping(checkout: Checkout, lines: list[shop.Line]) -> None:
+    """Merch is shipped, so it needs an address; tickets and add-ons aren't."""
+    ships = any(line.product.event_id is None for line in lines)
+    if ships and checkout.address is None:
+        raise HTTPException(400, "Add a shipping address for the merch.")
+    if not ships and checkout.address is not None:
+        raise HTTPException(
+            400, "Only merch is shipped: leave out the shipping address for this order."
+        )
