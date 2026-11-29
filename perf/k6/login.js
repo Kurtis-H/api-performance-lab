@@ -11,10 +11,10 @@
 //      slowed down or locked out.
 //
 // Run the API with AUTH_FAILURES_PER_MINUTE=0. k6 sends everything from one
-// address, so the per-address limit would otherwise lock out the buyers too.
-// Off, it plays a botnet: an attacker spread over many addresses, which leaves
-// only the per-account lock to stop it. (The per-address limit has its own
-// tests in tests/api/test_auth.py.)
+// address, so the per-address limit (30 failures a minute across accounts)
+// would otherwise lock out the buyers too. The attacker is then stopped by the
+// lock per account and address. (The per-address limit, and the ceiling per
+// account across addresses, have their own tests in tests/api/test_auth.py.)
 import http from "k6/http";
 import { check } from "k6";
 import { Counter } from "k6/metrics";

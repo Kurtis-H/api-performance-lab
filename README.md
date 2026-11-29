@@ -276,6 +276,8 @@ Every seeded account uses `booking-demo-password`; support is `support@example.t
 | `POST /auth/logout` | Ends the session on the server (`204`); the token stops working at once |
 | `POST /auth/password` | Changes the password (needs the current one) and ends every other session |
 
+**[How I'd test a login](docs/testing-login.md)**: the answer to the most common QA interview question, with every case linked to its test here, in the apps and in the pentest.
+
 How it's built, and the test for each choice:
 
 | Choice | Why | Tested by |
@@ -283,7 +285,8 @@ How it's built, and the test for each choice:
 | Argon2id, 19 MiB, 2 passes (OWASP's minimum); rehashed at sign-in when the cost goes up | A stolen database is slow to crack | `test_only_hashes_are_stored`, `test_an_old_cheaper_hash_is_upgraded_at_sign_in` |
 | 12 to 128 characters, not a common password, not your email; spaces and any characters count (NIST 800-63B: length over composition rules) | Length is what makes a password strong | `test_weak_passwords_are_refused_with_the_reason`, `test_length_limits_are_inclusive`, `test_passwords_keep_spaces_and_any_characters` |
 | One message for a wrong email or password, and a dummy hash check for unknown emails | No list of who has an account, by message or by timing | [login_enumeration](docs/problems/login-enumeration.md) |
-| 5 failures per account in 15 minutes, then `429` with `Retry-After`, even for the right password; unknown emails count too | Brute force on one account | `test_too_many_wrong_passwords_lock_that_account_for_a_while`, `login.js` under load |
+| 5 wrong passwords per account and address, then one more every 3 minutes (`429` with `Retry-After`, even for the right password); unknown emails count too. Counted per account *and* address, so the guesser is locked out, not the owner | Brute force on one account, without letting anyone lock an owner out (pentest BP-12) | `test_too_many_wrong_passwords_lock_that_account_for_a_while`, `test_an_attacker_cant_lock_the_owner_out`, `login.js` under load |
+| 100 wrong passwords per account per hour, from all addresses together | Guessing spread over many addresses | `test_guessing_spread_over_many_addresses_is_still_stopped` |
 | 30 failures per address per minute | Password spraying: one guess at many accounts | `test_one_address_trying_many_accounts_is_throttled` |
 | 20 sign-ups per address per hour | Sign-up has to say an email is taken, so it can't be used to check emails in bulk | `test_one_address_can_only_make_so_many_accounts` |
 | Random 32-byte token; only its SHA-256 is stored; checked against the server on every request | A database leak doesn't hand out sessions; sign-out really ends them | [session_survives_logout](docs/problems/session-survives-logout.md), `test_a_session_ends_when_it_expires` |
