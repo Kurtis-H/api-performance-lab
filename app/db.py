@@ -186,7 +186,9 @@ class OrderItem(Base):
 
 
 class SupportAudit(Base):
-    """One row per support lookup: who looked, at what, and whether it was found.
+    """One row per privileged action: support lookups and cancels, and flag changes.
+
+    For a lookup: who looked, at what, and whether it was found.
 
     Written in the same transaction as the lookup and committed before any
     data is returned, so there is no way to see a buyer's data without a row

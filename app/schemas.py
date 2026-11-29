@@ -276,10 +276,17 @@ class AuditEntryOut(BaseModel):
     id: int
     actor_id: int
     actor_name: str
-    action: str = Field(description='"order_lookup" or "buyer_lookup".')
-    target: str = Field(description="What was looked up: a reference or a buyer id.")
+    action: str = Field(
+        description='"order_lookup", "buyer_lookup", a cancel by support, or "flag_change".'
+    )
+    target: str = Field(
+        description="What was looked up or changed: a reference, a buyer id, a flag."
+    )
     found: bool
-    note: str | None = Field(description="Why, for a cancellation: the reason support gave.")
+    note: str | None = Field(
+        description="For a cancellation, the reason support gave; "
+        "for a flag, what it changed from and to."
+    )
     created_at: datetime
 
 

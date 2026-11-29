@@ -81,6 +81,10 @@ def create_table(engine: Engine) -> None:
             )
 
 
+def _describe(enabled: bool, rollout_percent: int) -> str:
+    return f"on for {rollout_percent}%" if enabled else "off"
+
+
 class Flags:
     """The flags in memory, refreshed from the database every `interval` seconds."""
 
@@ -130,14 +134,38 @@ class Flags:
     def is_on(self, name: str, user_id: int | None) -> bool:
         return is_on(self.get(name), user_id)
 
-    def set(self, name: str, enabled: bool, rollout_percent: int) -> Flag:
+    def set(self, name: str, enabled: bool, rollout_percent: int, actor_id: int) -> Flag:
+        """Change a flag, and record who changed it from what (pentest BP-11).
+
+        The change and its audit row commit together: there's no way to
+        change a flag without a record. They go in the same log as support
+        lookups and cancels, so one place shows every privileged action.
+        """
         with self.engine.begin() as conn:
+            before = conn.execute(
+                text(
+                    "SELECT enabled, rollout_percent FROM feature_flags WHERE name = :n FOR UPDATE"
+                ),
+                {"n": name},
+            ).one()
             conn.execute(
                 text(
                     "UPDATE feature_flags SET enabled = :e, rollout_percent = :p, "
                     "updated_at = now() WHERE name = :n"
                 ),
                 {"n": name, "e": enabled, "p": rollout_percent},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO support_audit (actor_id, action, target, found, note, created_at) "
+                    "VALUES (:a, 'flag_change', :n, true, :note, now())"
+                ),
+                {
+                    "a": actor_id,
+                    "n": name,
+                    "note": f"{_describe(before.enabled, before.rollout_percent)} to "
+                    f"{_describe(enabled, rollout_percent)}",
+                },
             )
         flag = Flag(name, enabled, rollout_percent)
         self._flags = {**self._flags, name: flag}

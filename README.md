@@ -265,6 +265,7 @@ The rules, each with a test:
 
 * **Sticky rollout.** A buyer's bucket is a hash of the flag's name and their id, so their answer never flips, in any API process. Raising the percent only adds buyers, and each flag picks its own buyers.
 * **The API enforces flags**, not just the website. With the shop off for a buyer, an order or quote with products is refused 403, in memory before any query. See [Flag only hidden in the website](docs/problems/unenforced-flag.md).
+* **Every change is on record.** A change and its audit row commit together, in the same log as support lookups (`GET /admin/support-audit`): who, which flag, and what it changed from and to. Found missing in pentest round 3 ([BP-11](https://github.com/Kurtis-H/booking-pentest/blob/main/REPORT.md)).
 * **Free to check.** Flags are kept in memory and re-read every `FLAGS_REFRESH_SECONDS` (5). A change applies at once in the process that made it, and within the refresh in the others (tested with two apps).
 
 ## Tracing
