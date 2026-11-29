@@ -17,9 +17,11 @@ skip when no pact files are found (CI does).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,6 +67,21 @@ def _buy(client: httpx.Client, key: str, seat_id: int) -> int:
 
 
 State = dict[str, int | str]
+
+# The apps' contracts sign in with this password. Each state makes a new
+# account, so a wrong-password interaction never locks one used elsewhere.
+CONTRACT_PASSWORD = "correct horse battery staple"
+_accounts = itertools.count(1)
+
+
+def _new_account(client: httpx.Client) -> dict[str, str]:
+    email = f"pact.{next(_accounts)}.{time.monotonic_ns()}@example.test"
+    created = client.post(
+        "/auth/register",
+        json={"email": email, "password": CONTRACT_PASSWORD, "name": "Pact Buyer"},
+    )
+    created.raise_for_status()
+    return {"email": email, "token": created.json()["token"]}
 
 
 def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
@@ -149,6 +166,13 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
         found.raise_for_status()
         return {"reference": reference, "buyerId": found.json()["buyer"]["id"]}
 
+    def signed_out() -> State:
+        account = _new_account(client)
+        client.post(
+            "/auth/logout", headers={"Authorization": f"Bearer {account['token']}"}
+        ).raise_for_status()
+        return account
+
     return {
         "events exist": lambda: {},  # the seed data has them
         "an event with available seats exists": available,
@@ -158,6 +182,14 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
         # The seed data has the demo promo codes, such as WELCOME10.
         "the shop has products": shop_open,
         "a buyer has an order and a hold": support_case,
+        # Sign-in: a fresh account (its email), or one already signed in (its
+        # session token, for "Authorization: Bearer ...").
+        "a buyer has an account": lambda: {"email": _new_account(client)["email"]},
+        "a buyer is signed in": lambda: _new_account(client),
+        "a buyer has signed out": signed_out,
+        "no account uses an email": lambda: {
+            "email": f"pact.new.{next(_accounts)}.{time.monotonic_ns()}@example.test"
+        },
     }
 
 
