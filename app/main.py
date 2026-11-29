@@ -22,7 +22,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
-from sqlalchemy import Engine, case, delete, func, select, text, update
+from sqlalchemy import Engine, case, delete, func, or_, select, text, update
 from sqlalchemy import exc as sa_exc
 from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -945,6 +945,15 @@ def create_app(
         return request.client.host if request.client else "unknown"
 
     def _start_session(session: Session, user: User) -> SessionOut:
+        # Ended sessions are kept until the user next signs in, then deleted, so
+        # a copied token keeps getting a clear 401 meanwhile and the table holds
+        # about one row per live session, not one per sign-in ever.
+        session.execute(
+            delete(AuthSession).where(
+                AuthSession.user_id == user.id,
+                or_(AuthSession.revoked_at.is_not(None), AuthSession.expires_at <= func.now()),
+            )
+        )
         token, digest = auth.new_token()
         expires = datetime.now(UTC) + timedelta(hours=settings.session_hours)
         session.add(AuthSession(user_id=user.id, token_hash=digest, expires_at=expires))
@@ -998,13 +1007,21 @@ def create_app(
     def register(body: RegisterIn, request: Request, session: SessionDep) -> SessionOut:
         """Create an account and sign in. Passwords: 12 to 128 characters, not a
         common one, and not the email address."""
-        wait = signups.check(_client(request))
+        client = _client(request)
+        wait = signups.peek(client)
         if wait is not None:
             raise _too_many(wait, "Too many new accounts from here; try again later")
         email = auth.normalize_email(body.email)
         problem = auth.password_problem(body.password, email)
         if problem is not None:
+            # A password the rules refuse doesn't use up a sign-up: someone
+            # trying a few short passwords shouldn't be locked out for an hour.
             raise HTTPException(400, problem)
+        # Every sign-up that reaches the email check counts, taken or not, since
+        # "taken" is what the limit stops being looked up in bulk (BP-13).
+        wait = signups.check(client)
+        if wait is not None:
+            raise _too_many(wait, "Too many new accounts from here; try again later")
         if session.scalar(select(User.id).where(func.lower(User.email) == email)) is not None:
             # Says the email is taken: sign-up can't avoid it, unlike sign-in.
             # The sign-up limit per address keeps it from being a fast lookup.

@@ -187,3 +187,24 @@ def test_keys_hash_to_sha256_hex() -> None:
 
     assert hash_key("key-user-1") == hashlib.sha256(b"key-user-1").hexdigest()
     assert len(hash_key("x")) == 64
+
+
+def test_rate_limiter_forgets_keys_whose_buckets_have_refilled() -> None:
+    # Pentest-scan B1: every email an attacker tried used to stay in memory.
+    # One wrong guess each at 3,000 emails, a second apart: a bucket refills in
+    # 12 s here, so all but the newest few are back to full and can be dropped.
+    now = [0.0]
+    limiter = RateLimiter(per_minute=5, clock=lambda: now[0], window_seconds=60)
+    for n in range(3000):
+        now[0] += 1
+        limiter.check(f"guess{n}@example.test")
+    assert len(limiter) < 1100  # not 3,000
+
+
+def test_rate_limiter_keeps_keys_that_are_still_limited() -> None:
+    now = [0.0]
+    limiter = RateLimiter(per_minute=2, clock=lambda: now[0], window_seconds=600)
+    assert [limiter.check("attacker") for _ in range(3)][:2] == [None, None]
+    for n in range(5000):
+        limiter.check(f"other{n}")
+    assert limiter.peek("attacker") is not None  # a sweep didn't let it off
