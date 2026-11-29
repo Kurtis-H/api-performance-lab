@@ -112,7 +112,8 @@ export function attacker() {
   const res = post(
     "/auth/login",
     "POST /auth/login (guess)",
-    { email: TARGET, password: `guess-${__VU}-${__ITER}` // unique per guess; nothing secret here },
+    // Each guess only has to differ from the others; nothing here is secret.
+    { email: TARGET, password: `guess-${__VU}-${__ITER}` },
     null,
     [401, 429],
   );
