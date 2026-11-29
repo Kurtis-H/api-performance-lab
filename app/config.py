@@ -85,6 +85,9 @@ class Settings:
     smtp_host: str = ""
     smtp_port: int = 25
     mail_interval_seconds: float = 2.0
+    # Tracing (app/tracing.py): OTLP over HTTP to this collector, such as
+    # http://jaeger:4318. Empty turns tracing off.
+    otlp_endpoint: str = ""
     # Stand-in for the call to a payment provider while an order is placed.
     payment_delay_ms: int = 50
     # Stand-in for a heavy reporting query behind GET /events/{id}/stats.
@@ -125,6 +128,7 @@ class Settings:
             smtp_host=os.environ.get("SMTP_HOST", ""),
             smtp_port=_int_env("SMTP_PORT", 25),
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),
+            otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             payment_delay_ms=_int_env("PAYMENT_DELAY_MS", 50),
             stats_delay_ms=_int_env("STATS_DELAY_MS", 100),
             stats_ttl_seconds=_float_env("STATS_TTL_SECONDS", 5.0),

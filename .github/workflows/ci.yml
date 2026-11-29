@@ -230,7 +230,7 @@ jobs:
       - name: Start the stack
         run: |
           mkdir -p results && chmod 777 results
-          docker compose up -d --build --wait db api prometheus grafana
+          docker compose up -d --build --wait db api prometheus grafana jaeger
       - name: Prometheus is scraping the API
         run: |
           for i in $(seq 1 30); do
@@ -252,6 +252,22 @@ jobs:
           docker compose run --rm -e DURATION=15s k6 run --quiet --out experimental-prometheus-rw /scripts/smoke.js
           curl -s 'localhost:9090/api/v1/query?query=k6_http_reqs_total' | jq -e '.data.result | length > 0'
           curl -s 'localhost:9090/api/v1/query?query=db_queries_per_request_count' | jq -e '.data.result | length > 0'
+      - name: Jaeger has a trace of a request, with its SQL
+        run: |
+          trace=$(curl -s -D - -o /dev/null 'localhost:8000/events?limit=5' | tr -d '\r' | awk -F': ' 'tolower($1)=="x-trace-id"{print $2}')
+          test -n "$trace"
+          for i in $(seq 1 30); do
+            # The API batches spans; give it a few seconds to send them.
+            curl -sf "localhost:16686/api/traces/$trace" > trace.json \
+              && jq -e '.data[0].spans | map(.operationName) | (index("GET /events") != null) and (map(select(startswith("SELECT"))) | length >= 2)' trace.json \
+              && exit 0
+            sleep 2
+          done
+          cat trace.json || true
+          exit 1
+      - name: Grafana can read Jaeger
+        run: |
+          curl -sf -u admin:admin localhost:3000/api/datasources/uid/jaeger | jq -e '.type == "jaeger"'
       - name: Logs
         if: failure()
         run: docker compose logs
