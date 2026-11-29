@@ -250,6 +250,20 @@ The receipt test found a bug before merge: the cancel deadline was printed in th
 
 `emails_sent_total{kind}` and `email_failures_total` are on `/metrics`.
 
+## Tracing
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (the compose stack points it at Jaeger) and each request becomes a trace: a span for the request, named by route (`GET /orders/{order_id}`), with a child span for every SQL query. Open Jaeger at http://localhost:16686, or the Jaeger data source in Grafana. Every response then carries `X-Trace-Id`, so a slow request found in a k6 run or a bug report can be looked up directly. A caller's W3C `traceparent` header is continued, so a trace started elsewhere runs on through the API.
+
+The N+1 problem is easy to see in a trace: `GET /events` shows 2 query spans when fixed, and a ladder of 22 identical `SELECT seats` spans with `n_plus_one` on. A test (`catches_n_plus_one`) reads the spans and fails on the ladder.
+
+Traces are often kept longer and shown to more people than the database, so they hold less, and a test checks each rule:
+
+* **No SQL values.** Statements are recorded with their placeholders (`%(hash)s`), never the values: those include API key hashes and buyers' details.
+* **No headers or bodies.** No API key or buyer input; only the method, the route template (not the ids in the path) and the status.
+* **A bad `traceparent` is ignored**, starting a new trace rather than failing the request.
+
+Tracing is off when the endpoint isn't set, and costs nothing then. On, it added 0.3 to 0.8 ms at the median to a `GET /events` of 5.5 ms (500 requests, in process). CI starts the stack and checks that Jaeger receives a trace of a request with its queries.
+
 ## Resilience
 
 [resilience-lab](https://github.com/Kurtis-H/resilience-lab) runs this API with its database failing on purpose (with Toxiproxy), and these fixes came out of it:

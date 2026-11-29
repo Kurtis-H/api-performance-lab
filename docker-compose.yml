@@ -1,10 +1,11 @@
 # The whole lab on one machine:
 #
-#   docker compose up -d                        # API (all fixes), Postgres, Prometheus, Grafana
+#   docker compose up -d                        # API (all fixes), Postgres, Prometheus, Grafana, Jaeger
 #   PERF_BUGS=n_plus_one docker compose up -d   # same, with a problem switched on
 #   docker compose run --rm k6 run /scripts/load.js
 #
 # Grafana: http://localhost:3000 (dashboard "Booking API")
+# Jaeger (traces): http://localhost:16686 (service "booking-api")
 # API docs: http://localhost:8000/docs
 
 services:
@@ -26,11 +27,19 @@ services:
       EVENTS: ${EVENTS:-1000}
       SEATS: ${SEATS:-1000}
       RATE_LIMIT_PER_MINUTE: "0"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+
+  # Traces: a span per request and per SQL query (app/tracing.py). In-memory
+  # storage, so traces go when the container does.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686"
 
   prometheus:
     image: prom/prometheus:v3.16.0

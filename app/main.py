@@ -19,6 +19,8 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Respo
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import APIKeyHeader
+from opentelemetry.sdk.trace.export import SpanExporter
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from sqlalchemy import Engine, delete, func, select, text, update
 from sqlalchemy import exc as sa_exc
@@ -26,7 +28,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from app import mail, shop
+from app import mail, shop, tracing
 from app.cache import TTLCache
 from app.config import Settings
 from app.db import (
@@ -225,7 +227,10 @@ def make_paging_dependency(enforce_limit: bool) -> Callable[..., Paging]:
     return paging
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, span_exporter: SpanExporter | None = None
+) -> FastAPI:
+    """The API. `span_exporter` turns tracing on with that exporter (tests)."""
     settings = settings or Settings.from_env()
     engine: Engine = make_engine(
         settings.database_url,
@@ -236,6 +241,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         connect_timeout_s=settings.db_connect_timeout_s,
     )
     make_session: sessionmaker = make_sessionmaker(engine)
+    tracer_provider = tracing.make_provider(settings.otlp_endpoint, span_exporter)
+    tracer = tracer_provider.get_tracer("booking-api") if tracer_provider else None
+    if tracer is not None:
+        tracing.trace_queries(engine, tracer)
     limiter = RateLimiter(settings.rate_limit_per_minute)
     # Failed authentications, counted per client address (pentest BP-03).
     auth_failures = RateLimiter(settings.auth_failures_per_minute)
@@ -266,6 +275,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         if sender is not None:
             sender.stop()
+        if tracer_provider is not None:
+            tracer_provider.shutdown()  # sends any spans still batched
         engine.dispose()
 
     app = FastAPI(
@@ -319,12 +330,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         counter = QueryCounter()
         token = current_counter.set(counter)
         started = time.perf_counter()
+        span = None
+        span_scope = None
+        if tracer is not None:
+            span_scope = tracer.start_as_current_span(
+                request.method,
+                context=tracing.incoming(request.headers),
+                kind=SpanKind.SERVER,
+                attributes={"http.request.method": request.method},
+            )
+            span = span_scope.__enter__()
         try:
             response = await call_next(request)
+        except BaseException as error:
+            if span_scope is not None:
+                span_scope.__exit__(type(error), error, error.__traceback__)
+            raise
         finally:
             current_counter.reset(token)
         elapsed = time.perf_counter() - started
         route = getattr(request.scope.get("route"), "path", "unmatched")
+        if span is not None and span_scope is not None:
+            # Named by route template, so /orders/7 and /orders/8 group together.
+            span.update_name(f"{request.method} {route}")
+            span.set_attribute("http.route", route)
+            span.set_attribute("http.response.status_code", response.status_code)
+            span.set_attribute("db.query_count", counter.count)
+            if response.status_code >= 500:
+                span.set_status(Status(StatusCode.ERROR))
+            response.headers["X-Trace-Id"] = format(span.get_span_context().trace_id, "032x")
+            span_scope.__exit__(None, None, None)
         if route != "/metrics":
             HTTP_REQUESTS.labels(request.method, route, str(response.status_code)).inc()
             HTTP_LATENCY.labels(request.method, route).observe(elapsed)
