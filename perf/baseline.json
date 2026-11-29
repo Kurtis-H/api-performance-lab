@@ -1,34 +1,100 @@
 {
   "endpoints": {
-    "POST /orders": {
-      "p50_ms": 72.95,
-      "p95_ms": 109.07,
-      "queries_max": 8.0,
-      "requests": 695.0
+    "GET /events/{id}": {
+      "p50_ms": 5.77,
+      "p95_ms": 21.26,
+      "queries_max": 2.0,
+      "requests": 2287.0
+    },
+    "GET /events/{id}/products": {
+      "p50_ms": 5.63,
+      "p95_ms": 20.39,
+      "queries_max": 2.0,
+      "requests": 2287.0
     },
     "GET /events": {
-      "p50_ms": 22.02,
-      "p95_ms": 58.27,
+      "p50_ms": 11.7,
+      "p95_ms": 28.56,
       "queries_max": 2.0,
-      "requests": 2719.0
+      "requests": 2287.0
     },
-    "GET /events/{id}/stats": {
-      "p50_ms": 5.53,
-      "p95_ms": 99.36,
+    "GET /support/orders/{reference}": {
+      "p50_ms": 15.61,
+      "p95_ms": 49.11,
+      "queries_max": 5.0,
+      "requests": 95.0
+    },
+    "GET /events/{id}/hold": {
+      "p50_ms": 9.86,
+      "p95_ms": 39.03,
       "queries_max": 3.0,
-      "requests": 1131.0
+      "requests": 313.0
     },
-    "GET /events/{id}": {
-      "p50_ms": 10.8,
-      "p95_ms": 36.54,
-      "queries_max": 2.0,
-      "requests": 2719.0
+    "GET /orders": {
+      "p50_ms": 11.76,
+      "p95_ms": 31.22,
+      "queries_max": 4.0,
+      "requests": 164.0
+    },
+    "POST /orders": {
+      "p50_ms": 66.27,
+      "p95_ms": 93.91,
+      "queries_max": 8.0,
+      "requests": 634.0
+    },
+    "GET /products": {
+      "p50_ms": 4.37,
+      "p95_ms": 17.85,
+      "queries_max": 1.0,
+      "requests": 351.0
+    },
+    "DELETE /events/{id}/hold": {
+      "p50_ms": 9.45,
+      "p95_ms": 32.28,
+      "queries_max": 3.0,
+      "requests": 313.0
     },
     "GET /events/{id}/seats": {
-      "p50_ms": 12.32,
-      "p95_ms": 40.48,
+      "p50_ms": 6.63,
+      "p95_ms": 22.72,
       "queries_max": 2.0,
-      "requests": 3414.0
+      "requests": 3234.0
+    },
+    "POST /quote": {
+      "p50_ms": 8.65,
+      "p95_ms": 33.16,
+      "queries_max": 3.0,
+      "requests": 351.0
+    },
+    "PUT /events/{id}/hold": {
+      "p50_ms": 18.2,
+      "p95_ms": 50.5,
+      "queries_max": 9.0,
+      "requests": 313.0
+    },
+    "GET /events/{id}/stats": {
+      "p50_ms": 1.93,
+      "p95_ms": 107.27,
+      "queries_max": 3.0,
+      "requests": 912.0
+    },
+    "GET /flags": {
+      "p50_ms": 1.81,
+      "p95_ms": 8.92,
+      "queries_max": 0.0,
+      "requests": 2287.0
+    },
+    "POST /orders (shop)": {
+      "p50_ms": 64.41,
+      "p95_ms": 140.44,
+      "queries_max": 7.0,
+      "requests": 351.0
+    },
+    "POST /orders/{id}/cancel": {
+      "p50_ms": 69.96,
+      "p95_ms": 95.24,
+      "queries_max": 8.0,
+      "requests": 164.0
     }
   },
   "error_rate": 0.0

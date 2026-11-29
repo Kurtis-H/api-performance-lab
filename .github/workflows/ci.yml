@@ -191,6 +191,11 @@ jobs:
         run: VUS=50 RAMP=10s DURATION=40s k6 run --quiet perf/k6/load.js
       - name: Regression gate against perf/baseline.json
         run: python -m perf.compare results/load.json --baseline perf/baseline.json --markdown results/gate.md
+      - name: This run as a baseline (copy into perf/baseline.json to update it)
+        if: always()
+        run: |
+          python -m perf.compare results/load.json --baseline results/this-run.json --update
+          echo "BEGIN baseline"; cat results/this-run.json; echo "END baseline"
       - name: Post the gate table
         if: always()
         run: test -f results/gate.md && cat results/gate.md >> "$GITHUB_STEP_SUMMARY" || true

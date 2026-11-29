@@ -7,8 +7,11 @@ Rules, per endpoint:
   * queries: any increase in the max SQL statements per request fails. Query
     counts don't depend on machine speed, so this gate has no noise.
   * p95 latency: fails when above baseline * (1 + tolerance) + slack_ms.
-    CI machines vary, so this gate is deliberately loose.
+    CI machines vary, so this gate is deliberately loose. Endpoints with
+    fewer than MIN_REQUESTS_FOR_LATENCY requests are reported, not judged.
   * error rate (whole run): fails when it rises more than 1 point.
+  * coverage: an endpoint in the run but not in the baseline fails, so a new
+    endpoint can't go ungated. Save a new baseline with --update.
 """
 
 from __future__ import annotations
@@ -22,6 +25,10 @@ from typing import Any
 
 DEFAULT_TOLERANCE = 1.0  # p95 may double...
 DEFAULT_SLACK_MS = 25.0  # ...plus this, so tiny numbers don't trip on noise
+# A p95 from a few hundred requests rests on a handful of slow ones, so it
+# moves a lot between identical runs. Below this many requests in either run,
+# p95 is reported but not judged; query counts are judged at any size.
+MIN_REQUESTS_FOR_LATENCY = 500
 ERROR_RATE_SLACK = 0.01
 
 
@@ -85,16 +92,22 @@ def compare(
             )
         )
         p95_limit = round(base["p95_ms"] * (1 + tolerance) + slack_ms, 1)
+        enough = min(base.get("requests", 0), now["requests"]) >= MIN_REQUESTS_FOR_LATENCY
         findings.append(
             Finding(
                 name,
-                "p95_ms",
+                "p95_ms" if enough else "p95_ms (too few requests to judge)",
                 base["p95_ms"],
                 now["p95_ms"],
-                p95_limit,
-                now["p95_ms"] <= p95_limit,
+                p95_limit if enough else None,
+                now["p95_ms"] <= p95_limit or not enough,
             )
         )
+
+    # An endpoint the load test now covers but the baseline doesn't would go
+    # ungated: fail until the baseline is updated to include it.
+    for name in sorted(set(current["endpoints"]) - set(baseline["endpoints"])):
+        findings.append(Finding(name, "not in baseline", None, None, None, False))
 
     err_limit = round(baseline["error_rate"] + ERROR_RATE_SLACK, 4)
     findings.append(

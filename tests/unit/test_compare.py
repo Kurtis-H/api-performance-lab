@@ -76,6 +76,17 @@ def test_endpoint_missing_from_run_fails() -> None:
     assert [f.metric for f in findings if not f.ok] == ["requests"]
 
 
+def test_endpoint_missing_from_baseline_fails() -> None:
+    # The load test gained an endpoint the baseline doesn't have: it must not
+    # go ungated.
+    current = k6_summary()
+    current["metrics"]["http_req_duration{name:GET /flags}"] = {"values": {"med": 1, "p(95)": 2}}
+    current["metrics"]["http_reqs{name:GET /flags}"] = {"values": {"count": 50}}
+    findings = compare(extract(current), BASELINE)
+    missing = [f for f in findings if f.endpoint == "GET /flags"]
+    assert [(f.metric, f.ok) for f in missing] == [("not in baseline", False)]
+
+
 def test_markdown_flags_regressions() -> None:
     table = to_markdown(compare(extract(k6_summary(queries=21)), BASELINE))
     assert "1 regression(s)" in table
@@ -109,3 +120,18 @@ def test_tolerance_is_configurable(tolerance: float) -> None:
     findings = compare(extract(k6_summary(p95=80)), BASELINE, tolerance=tolerance, slack_ms=0)
     p95 = next(f for f in findings if f.metric == "p95_ms")
     assert p95.ok is False
+
+
+def test_latency_on_a_small_sample_is_reported_not_judged() -> None:
+    # 100 requests: a p95 far past the limit is noise, not a regression.
+    small = k6_summary(p95=500.0)
+    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
+    findings = {f.metric: f for f in compare(extract(small), BASELINE)}
+    latency = findings["p95_ms (too few requests to judge)"]
+    assert latency.ok and latency.current == 500.0 and latency.limit is None
+
+
+def test_queries_are_judged_even_on_a_small_sample() -> None:
+    small = k6_summary(queries=3)
+    small["metrics"]["http_reqs{name:GET /events}"] = {"values": {"count": 100}}
+    assert not {f.metric: f.ok for f in compare(extract(small), BASELINE)}["queries_max"]

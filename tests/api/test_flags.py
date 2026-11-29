@@ -161,3 +161,29 @@ def test_another_process_sees_a_change_within_its_refresh(
         while second.get("/flags").json()["shop"] and time.monotonic() < deadline:
             time.sleep(0.1)
         assert second.get("/flags").json()["shop"] is False
+
+
+def test_every_flag_change_is_recorded_with_who_and_what(
+    own_app: TestClient, engine: Engine
+) -> None:
+    # Pentest BP-11: a flag change that switches off the shop for everyone
+    # left no record of who made it.
+    set_flag(own_app, "shop", True, 30)
+    set_flag(own_app, "shop", False)
+    log = own_app.get("/admin/support-audit", headers=ADMIN, params={"limit": 2}).json()["items"]
+    assert [(e["action"], e["target"], e["note"], e["actor_name"]) for e in log] == [
+        ("flag_change", "shop", "on for 30% to off", "Admin"),
+        ("flag_change", "shop", "on for 100% to on for 30%", "Admin"),
+    ]
+
+
+def test_a_refused_flag_change_changes_nothing_and_records_nothing(
+    own_app: TestClient, user: str
+) -> None:
+    before = own_app.get("/admin/support-audit", headers=ADMIN, params={"limit": 1}).json()
+    body = {"enabled": False, "rollout_percent": 100}
+    assert (
+        own_app.put("/admin/flags/shop", headers={"X-API-Key": user}, json=body).status_code == 403
+    )
+    assert own_app.get("/flags").json()["shop"] is True
+    assert own_app.get("/admin/support-audit", headers=ADMIN, params={"limit": 1}).json() == before

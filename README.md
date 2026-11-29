@@ -71,8 +71,8 @@ Ten of the thirteen don't show up in a normal load test at all. Each page explai
 | Failure handling | pytest, with a locked table and an unreachable database | A lock fails fast with `503`, an outage is `503` with `Retry-After`, `/ready` follows the database. Fault injection against the deployed stack is in [resilience-lab](https://github.com/Kurtis-H/resilience-lab) |
 | End to end | Postman collection run by Newman | A tester's walkthrough with 57 assertions |
 | Consumer contracts | [Pact](https://docs.pact.io/) | Replays the contracts [booking-web](https://github.com/Kurtis-H/booking-web) and [booking-mobile](https://github.com/Kurtis-H/booking-mobile) record, so a change that would break either app fails here first |
-| Load | k6 | Smoke, load, stress, spike, soak, race and flash-crowd scenarios with thresholds |
-| Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, or p95 latency more than doubles |
+| Load | k6 | Smoke, load, stress, spike, soak, race and flash-crowd scenarios. The traffic mix covers all 16 endpoints a buyer or support agent uses (browsing, flags, holds, the shop, quotes, orders, cancels, support lookups), each with a p95 threshold and a query budget |
+| Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, p95 latency more than doubles (judged on endpoints with at least 500 requests a run, where p95 is stable; the rest still have k6's absolute p95 thresholds), or an endpoint under load is missing from the baseline. CI prints each run as a ready baseline |
 | Self-check | `scripts/prove_problems.py` | Each problem's test passes when fixed **and fails when the problem is on** |
 | Monitoring | Prometheus + Grafana | Dashboard with a panel for each problem; k6 streams its own metrics in |
 
@@ -299,6 +299,7 @@ The rules, each with a test:
 
 * **Sticky rollout.** A buyer's bucket is a hash of the flag's name and their id, so their answer never flips, in any API process. Raising the percent only adds buyers, and each flag picks its own buyers.
 * **The API enforces flags**, not just the website. With the shop off for a buyer, an order or quote with products is refused 403, in memory before any query. See [Flag only hidden in the website](docs/problems/unenforced-flag.md).
+* **Every change is on record.** A change and its audit row commit together, in the same log as support lookups (`GET /admin/support-audit`): who, which flag, and what it changed from and to. Found missing in pentest round 3 ([BP-11](https://github.com/Kurtis-H/booking-pentest/blob/main/REPORT.md)).
 * **Free to check.** Flags are kept in memory and re-read every `FLAGS_REFRESH_SECONDS` (5). A change applies at once in the process that made it, and within the refresh in the others (tested with two apps).
 
 ## Tracing

@@ -1,9 +1,14 @@
 // Shared traffic mix and helpers for every k6 scenario.
 //
-// The mix is roughly what a ticketing site sees:
-//   60% browse (event list, one event, its seats)
-//   25% look at stats for a handful of popular events
-//   15% try to buy a seat (a 409 for a just-sold seat is a normal outcome)
+// The mix is roughly what a ticketing site sees, and covers every endpoint a
+// buyer or support agent uses:
+//   50% browse (flags, event list, one event, its seats and add-ons)
+//   20% look at stats for a handful of popular events
+//   10% buy a seat (a 409 for a just-sold seat is a normal outcome)
+//    7% hold seats, check the hold, then release it
+//    8% shop: merch, a quote with a promo code, then an order with a product
+//    3% buy a seat and cancel it, then list their orders
+//    2% support looks up an order by its reference (each lookup is audited)
 
 import http from "k6/http";
 import { check, group, sleep } from "k6";
@@ -17,11 +22,22 @@ const THINK_TIME = Number(__ENV.THINK_TIME || 0.5);
 
 // Endpoint names used as the `name` tag, so URLs with ids group together.
 export const ENDPOINTS = [
+  "GET /flags",
   "GET /events",
   "GET /events/{id}",
   "GET /events/{id}/seats",
+  "GET /events/{id}/products",
   "GET /events/{id}/stats",
   "POST /orders",
+  "PUT /events/{id}/hold",
+  "GET /events/{id}/hold",
+  "DELETE /events/{id}/hold",
+  "GET /products",
+  "POST /quote",
+  "POST /orders (shop)",
+  "POST /orders/{id}/cancel",
+  "GET /orders",
+  "GET /support/orders/{reference}",
 ];
 
 export const dbQueries = new Trend("db_queries", false);
@@ -30,6 +46,7 @@ export const seatConflicts = new Counter("seat_conflicts");
 export const rssGrowthMb = new Gauge("rss_growth_mb");
 
 const json = { "Content-Type": "application/json" };
+const SUPPORT_KEY = __ENV.SUPPORT_KEY || "key-support";
 
 function apiKey() {
   return `key-user-${(__VU % USERS) + 1}`;
@@ -39,11 +56,33 @@ function randomInt(max) {
   return Math.floor(Math.random() * max) + 1;
 }
 
-function get(path, name) {
-  const res = http.get(`${BASE_URL}${path}`, { tags: { name } });
+function get(path, name, key) {
+  const headers = key ? { "X-API-Key": key } : {};
+  const res = http.get(`${BASE_URL}${path}`, { headers, tags: { name } });
   recordQueries(res, name);
   return res;
 }
+
+function send(method, path, name, body, key, expected = [200]) {
+  const res = http.request(method, `${BASE_URL}${path}`, body ? JSON.stringify(body) : null, {
+    headers: { ...json, "X-API-Key": key },
+    tags: { name },
+    responseCallback: http.expectedStatuses(...expected),
+  });
+  recordQueries(res, name);
+  return res;
+}
+
+// One free seat at a random event, or null if the page came back empty.
+function aSeat() {
+  const id = randomInt(EVENTS);
+  const seats = get(`/events/${id}/seats?limit=1&offset=${randomInt(40) - 1}`, "GET /events/{id}/seats");
+  const items = seats.status === 200 ? seats.json("items") : [];
+  return items && items.length ? { eventId: id, seatId: items[0].id } : null;
+}
+
+// The last order each virtual user placed, for support to look up.
+let lastReference = null;
 
 function recordQueries(res, name) {
   const queries = res.headers["X-Db-Queries"];
@@ -52,6 +91,9 @@ function recordQueries(res, name) {
 
 function browse() {
   group("browse", () => {
+    // Every page load asks which features are on.
+    check(get("/flags", "GET /flags"), { "flags are 200": (r) => r.status === 200 });
+
     const offset = randomInt(Math.max(1, EVENTS - 20)) - 1;
     const list = get(`/events?limit=20&offset=${offset}`, "GET /events");
     check(list, { "event list is 200": (r) => r.status === 200 });
@@ -64,6 +106,70 @@ function browse() {
     // default page size. That is exactly the client no_page_limit hurts.
     const seats = get(`/events/${id}/seats`, "GET /events/{id}/seats");
     check(seats, { "seat map is 200": (r) => r.status === 200 });
+    const addOns = get(`/events/${id}/products`, "GET /events/{id}/products");
+    check(addOns, { "add-ons are 200": (r) => r.status === 200 });
+  });
+}
+
+function hold() {
+  group("hold", () => {
+    const seat = aSeat();
+    if (!seat) return;
+    const key = apiKey();
+    const path = `/events/${seat.eventId}/hold`;
+    // 409: someone else holds or bought it first, which is normal.
+    const held = send("PUT", path, "PUT /events/{id}/hold", { seat_ids: [seat.seatId] }, key, [200, 409]);
+    check(held, { "hold is 200 or 409": (r) => r.status === 200 || r.status === 409 });
+    if (held.status !== 200) return;
+    check(get(path, "GET /events/{id}/hold", key), { "hold reads back": (r) => r.status === 200 });
+    const released = send("DELETE", path, "DELETE /events/{id}/hold", null, key, [204]);
+    check(released, { "hold released": (r) => r.status === 204 });
+  });
+}
+
+function shop() {
+  group("shop", () => {
+    const merch = get("/products", "GET /products");
+    check(merch, { "merch is 200": (r) => r.status === 200 });
+    const items = merch.status === 200 ? merch.json() : [];
+    if (!items || !items.length) return;
+    const key = apiKey();
+    const basket = {
+      products: [{ product_id: items[randomInt(items.length) - 1].id, quantity: 1 }],
+      promo_code: "WELCOME10",
+    };
+    // 409: that item just sold out.
+    const quote = send("POST", "/quote", "POST /quote", basket, key, [200, 409]);
+    check(quote, { "quote is 200 or 409": (r) => r.status === 200 || r.status === 409 });
+    const order = send("POST", "/orders", "POST /orders (shop)", basket, key, [201, 409]);
+    check(order, { "shop order is 201 or 409": (r) => r.status === 201 || r.status === 409 });
+    if (order.status === 201) lastReference = order.json("reference");
+  });
+}
+
+function cancelOne() {
+  group("cancel", () => {
+    const seat = aSeat();
+    if (!seat) return;
+    const key = apiKey();
+    const order = send("POST", "/orders", "POST /orders", { seat_ids: [seat.seatId] }, key, [201, 409]);
+    if (order.status !== 201) return;
+    const id = order.json("id");
+    const cancelled = send("POST", `/orders/${id}/cancel`, "POST /orders/{id}/cancel", null, key);
+    check(cancelled, { "cancel is 200": (r) => r.status === 200 });
+    check(get("/orders?limit=50", "GET /orders", key), { "orders are 200": (r) => r.status === 200 });
+  });
+}
+
+function support() {
+  group("support", () => {
+    if (!lastReference) return;
+    const found = get(
+      `/support/orders/${lastReference}`,
+      "GET /support/orders/{reference}",
+      SUPPORT_KEY,
+    );
+    check(found, { "support lookup is 200": (r) => r.status === 200 });
   });
 }
 
@@ -93,7 +199,10 @@ function buy() {
       },
     );
     recordQueries(res, "POST /orders");
-    if (res.status === 201) seatsSold.add(1);
+    if (res.status === 201) {
+      seatsSold.add(1);
+      lastReference = res.json("reference");
+    }
     if (res.status === 409) seatConflicts.add(1);
     check(res, { "order is 201 or 409": (r) => r.status === 201 || r.status === 409 });
   });
@@ -102,9 +211,13 @@ function buy() {
 // think=false skips the pause between journeys (used for warm-up).
 export function userJourney(think = true) {
   const roll = Math.random();
-  if (roll < 0.6) browse();
-  else if (roll < 0.85) stats();
-  else buy();
+  if (roll < 0.5) browse();
+  else if (roll < 0.7) stats();
+  else if (roll < 0.8) buy();
+  else if (roll < 0.87) hold();
+  else if (roll < 0.95) shop();
+  else if (roll < 0.98) cancelOne();
+  else support();
   if (think) sleep(THINK_TIME * Math.random() * 2);
 }
 
@@ -121,12 +234,25 @@ export function residentMemoryMb() {
 // --------------------------------------------------------------- thresholds
 
 // p95 latency budget (ms) and query budget for each endpoint.
+// Query budgets are the measured counts: a fixed number for each endpoint,
+// whatever the size of the order or page, so any rise is a real change.
 const BUDGETS = {
+  "GET /flags": { p95: 100, queries: 0 }, // flags are held in memory
   "GET /events": { p95: 300, queries: 3 },
   "GET /events/{id}": { p95: 200, queries: 3 },
   "GET /events/{id}/seats": { p95: 200, queries: 3 },
+  "GET /events/{id}/products": { p95: 200, queries: 2 },
   "GET /events/{id}/stats": { p95: 500, queries: 4 },
   "POST /orders": { p95: 500, queries: 8 },
+  "PUT /events/{id}/hold": { p95: 500, queries: 9 },
+  "GET /events/{id}/hold": { p95: 200, queries: 3 },
+  "DELETE /events/{id}/hold": { p95: 200, queries: 3 },
+  "GET /products": { p95: 200, queries: 1 },
+  "POST /quote": { p95: 300, queries: 3 },
+  "POST /orders (shop)": { p95: 500, queries: 7 },
+  "POST /orders/{id}/cancel": { p95: 500, queries: 8 },
+  "GET /orders": { p95: 300, queries: 4 },
+  "GET /support/orders/{reference}": { p95: 300, queries: 5 },
 };
 
 // latencyScale loosens the latency budget for scenarios that push past normal
@@ -160,7 +286,7 @@ export function summary(scenario) {
   return (data) => {
     const lines = [`\n${scenario}: per-endpoint results`, ""];
     lines.push(
-      "endpoint                  reqs     p50 ms   p95 ms   max ms   queries(max)  threshold",
+      "endpoint                          reqs     p50 ms   p95 ms   max ms   queries(max)  threshold",
     );
     for (const name of ENDPOINTS) {
       const d = data.metrics[`http_req_duration{name:${name}}`];
@@ -172,7 +298,7 @@ export function summary(scenario) {
         Object.values((q && q.thresholds) || {}).every((t) => t.ok);
       lines.push(
         [
-          name.padEnd(25),
+          name.padEnd(33),
           String(reqs ? reqs.values.count : "-").padEnd(8),
           fmt(d.values.med).padEnd(8),
           fmt(d.values["p(95)"]).padEnd(8),
