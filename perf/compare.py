@@ -2,6 +2,7 @@
 
     python -m perf.compare results/load.json --baseline perf/baseline.json
     python -m perf.compare results/load.json --baseline perf/baseline.json --update
+    python -m perf.compare run1.json run2.json ... --baseline perf/baseline.json --merge
 
 Rules, per endpoint:
   * queries: any increase in the max SQL statements per request fails. Query
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +71,28 @@ def extract(k6_summary: dict[str, Any]) -> dict[str, Any]:
         }
     failed = metrics.get("http_req_failed", {}).get("values", {})
     return {"endpoints": endpoints, "error_rate": round(float(failed.get("rate", 0.0)), 4)}
+
+
+def merge(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One baseline from several runs' baselines: the median of each number.
+
+    p95 latency on shared CI runners varies about 4x from run to run, so a
+    baseline from one run is only as good as that runner's luck: a fast one
+    makes every later run look like a regression. The median of several runs
+    is a typical runner. Query counts don't vary; the highest is kept.
+    """
+    names = sorted(set().union(*(r["endpoints"] for r in runs)))
+    endpoints: dict[str, dict[str, float]] = {}
+    for name in names:
+        seen = [r["endpoints"][name] for r in runs if name in r["endpoints"]]
+        endpoints[name] = {
+            "p50_ms": round(statistics.median(e["p50_ms"] for e in seen), 2),
+            "p95_ms": round(statistics.median(e["p95_ms"] for e in seen), 2),
+            "queries_max": max(e["queries_max"] for e in seen),
+            "requests": round(statistics.median(e["requests"] for e in seen), 1),
+        }
+    error_rate = round(statistics.median(r["error_rate"] for r in runs), 4)
+    return {"endpoints": endpoints, "error_rate": error_rate, "runs": len(runs)}
 
 
 def compare(
@@ -157,7 +181,17 @@ def to_markdown(findings: list[Finding]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("summary", type=Path, help="k6 summary JSON (results/load.json)")
+    parser.add_argument(
+        "summary",
+        type=Path,
+        nargs="+",
+        help="k6 summary JSON (results/load.json); with --merge, several runs' baselines",
+    )
+    parser.add_argument(
+        "--merge",
+        action="store_true",
+        help="save the median of these runs' baselines as the baseline",
+    )
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--update", action="store_true", help="save this run as the baseline")
     parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE)
@@ -165,7 +199,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", type=Path, help="also write the table here")
     args = parser.parse_args(argv)
 
-    current = extract(json.loads(args.summary.read_text()))
+    if args.merge:
+        merged = merge([json.loads(p.read_text()) for p in args.summary])
+        args.baseline.write_text(json.dumps(merged, indent=2) + "\n")
+        print(f"Saved the median of {len(args.summary)} runs to {args.baseline}")
+        return 0
+
+    current = extract(json.loads(args.summary[0].read_text()))
     if not current["endpoints"]:
         print("No per-endpoint data in the k6 summary. Was it a run of load.js?")
         return 2

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from perf.compare import compare, extract, main, to_markdown
+from perf.compare import compare, extract, main, merge, to_markdown
 
 
 def k6_summary(p95: float = 40.0, queries: float = 2, error_rate: float = 0.0) -> dict:
@@ -148,3 +148,21 @@ def test_a_slow_run_with_few_requests_on_a_busy_endpoint_is_still_judged() -> No
 def test_queries_are_judged_even_on_a_quiet_endpoint() -> None:
     small = extract(quiet(k6_summary(queries=3)))
     assert not {f.metric: f.ok for f in compare(small, extract(quiet(k6_summary())))}["queries_max"]
+
+
+def test_merge_takes_the_median_runner_and_the_most_queries() -> None:
+    runs = [extract(k6_summary(p95=p, queries=q)) for p, q in ((10.0, 2), (40.0, 2), (90.0, 3))]
+    merged = merge(runs)["endpoints"]["GET /events"]
+    assert merged["p95_ms"] == 40.0  # not the lucky 10 or the slow 90
+    assert merged["queries_max"] == 3
+
+
+def test_cli_merge(tmp_path: Path) -> None:
+    files = []
+    for n, p95 in enumerate((10.0, 40.0, 90.0)):
+        f = tmp_path / f"run{n}.json"
+        f.write_text(json.dumps(extract(k6_summary(p95=p95))))
+        files.append(str(f))
+    baseline = tmp_path / "baseline.json"
+    assert main([*files, "--baseline", str(baseline), "--merge"]) == 0
+    assert json.loads(baseline.read_text())["endpoints"]["GET /events"]["p95_ms"] == 40.0
