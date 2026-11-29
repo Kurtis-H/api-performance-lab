@@ -171,10 +171,10 @@ def to_markdown(findings: list[Finding]) -> str:
         "|---|---|---:|---:|---:|---|",
     ]
     for f in findings:
-        mark = "✅" if f.ok else "❌"
+        result = f.verdict if f.ok else f"**{f.verdict}**"
         rows.append(
             f"| `{f.endpoint}` | {f.metric} | {_num(f.baseline)} | {_num(f.current)} "
-            f"| {_num(f.limit)} | {mark} {f.verdict} |"
+            f"| {_num(f.limit)} | {result} |"
         )
     return "\n".join(rows) + "\n"
 
