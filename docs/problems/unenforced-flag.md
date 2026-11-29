@@ -29,4 +29,4 @@ The tests turn the flag off, then call the API directly, the way a script would:
 
 ## The fix
 
-The API checks the flag for the buyer on every order and quote that uses the feature, before any query (`_check_flags` in [app/main.py](../../app/main.py)). The website still reads `GET /flags` to hide what's off, but that's for the buyer's convenience. The API is what enforces it.
+The API checks the flag for the buyer on every order and quote that uses the feature, before any query (`_check_flags` in [app/routes/orders.py](../../app/routes/orders.py)). The website still reads `GET /flags` to hide what's off, but that's for the buyer's convenience. The API is what enforces it.

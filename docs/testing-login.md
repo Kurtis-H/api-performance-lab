@@ -1,6 +1,6 @@
 # How I'd test a login
 
-"How would you test a login page?" is probably the most common QA interview question. This is my answer, and every case on it is a real test in this portfolio, linked below. The system is the booking platform's email and password sign-in: the API ([`app/auth.py`](../app/auth.py), [`app/main.py`](../app/main.py)), the [web app](https://github.com/Kurtis-H/booking-web) and the [Android app](https://github.com/Kurtis-H/booking-mobile).
+"How would you test a login page?" is probably the most common QA interview question. This is my answer, and every case on it is a real test in this portfolio, linked below. The system is the booking platform's email and password sign-in: the API ([`app/auth.py`](../app/auth.py), [`app/routes/auth.py`](../app/routes/auth.py)), the [web app](https://github.com/Kurtis-H/booking-web) and the [Android app](https://github.com/Kurtis-H/booking-mobile).
 
 ## The short answer
 

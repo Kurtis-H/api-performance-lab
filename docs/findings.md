@@ -18,7 +18,7 @@ The 50-user load test never hit this: there were always threads free.
 
 **Fix.** Never hold a connection while waiting for a thread:
 
-* Each endpoint closes its session in the same thread, the moment it returns (`releases_connection` in `app/main.py`).
+* Each endpoint closes its session in the same thread, the moment it returns (`releases_connection` in `app/api_common.py`).
 * API-key lookup uses its own short session, closed before it returns, and hands back a small plain object instead of a database row.
 
 ## 2. A cache that still used the database on every hit
