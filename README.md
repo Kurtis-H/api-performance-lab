@@ -140,7 +140,11 @@ Every push and pull request runs:
 
 ```
 app/            FastAPI app, models, cache, rate limiters, key hashing, seed data
-  main.py       search for settings.has( to see each problem next to its fix
+  main.py       create_app: what the routes share, and the request middleware
+  routes/       one module per area: events, orders, holds, the shop, sign-in, flags,
+                support, ops. Search app/ for settings.has( to see each problem next to its fix
+  api_common.py response shapes, metrics, and helpers the routes share
+  context.py    what create_app hands each area's routes
   mail.py       receipt and cancellation emails, and the outbox sender
   tracing.py    OpenTelemetry spans for requests and SQL
   flags.py      feature flags and their per-buyer rollout

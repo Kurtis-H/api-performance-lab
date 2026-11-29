@@ -34,8 +34,8 @@ CASES = [
         "breaking",
         [
             ("app/schemas.py", "    available_seats: int", "    seats_left: int"),
-            ("app/main.py", "available_seats=r.available", "seats_left=r.available"),
-            ("app/main.py", "available_seats=available", "seats_left=available"),
+            ("app/routes/events.py", "available_seats=r.available", "seats_left=r.available"),
+            ("app/api_common.py", "available_seats=available", "seats_left=available"),
         ],
     ),
     (
@@ -43,7 +43,7 @@ CASES = [
         "breaking",
         [
             (
-                "app/main.py",
+                "app/api_common.py",
                 'HTTPException(409, "One or more seats are already taken")',
                 'HTTPException(400, "One or more seats are already taken")',
             )
@@ -54,7 +54,7 @@ CASES = [
         "breaking",
         [
             (
-                "app/main.py",
+                "app/routes/orders.py",
                 # GET /orders/{id}, not the cancel endpoint's copy of the line.
                 "Order.user_id == user.id))\n        if order is None:\n"
                 '            raise HTTPException(404, "Order not found")',
@@ -79,7 +79,7 @@ CASES = [
         "safe",
         [
             ("app/schemas.py", "    seats_total: int", "    total_seats: int"),
-            ("app/main.py", "seats_total=row.total", "total_seats=row.total"),
+            ("app/routes/events.py", "seats_total=row.total", "total_seats=row.total"),
         ],
     ),
 ]
