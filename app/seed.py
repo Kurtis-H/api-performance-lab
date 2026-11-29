@@ -14,12 +14,18 @@ import argparse
 
 from sqlalchemy import Engine, text
 
+from app import auth
 from app.config import Settings
 from app.db import init_db, make_engine
 from app.keys import hash_key
 
 ADMIN_KEY = "key-admin"
 SUPPORT_KEY = "key-support"
+# Every seeded buyer (user1@example.test ...) and support@example.test signs in
+# with this. Lab data like the keys above: published so the demo and tests can
+# sign in, never a real credential.
+DEMO_PASSWORD = "booking-demo-password"
+SUPPORT_EMAIL = "support@example.test"
 
 
 def user_key(n: int) -> str:
@@ -37,8 +43,21 @@ def reset(engine: Engine) -> None:
         )
 
 
+def demo_password_hash() -> str:
+    """One Argon2id hash of DEMO_PASSWORD, at the API's configured cost.
+
+    Shared by every seeded account so seeding stays fast; a real account's
+    hash has its own salt.
+    """
+    s = Settings.from_env()
+    return auth.Passwords.make(s.password_hash_memory_kib, s.password_hash_time_cost).hash(
+        DEMO_PASSWORD
+    )
+
+
 def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
     """Insert users, events and seats in a few set-based statements."""
+    password_hash = demo_password_hash()
     with engine.begin() as conn:
         conn.execute(
             text("INSERT INTO users (name, api_key_hash, is_admin) VALUES ('Admin', :key, true)"),
@@ -46,21 +65,22 @@ def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
         )
         conn.execute(
             text(
-                "INSERT INTO users (name, api_key_hash, is_admin, email) "
+                "INSERT INTO users (name, api_key_hash, is_admin, email, password_hash) "
                 "SELECT 'User ' || g, "
                 "encode(sha256(convert_to('key-user-' || g, 'UTF8')), 'hex'), false, "
-                "'user' || g || '@example.test' "
+                "'user' || g || '@example.test', :pw "
                 "FROM generate_series(1, :n) AS g"
             ),
-            {"n": users},
+            {"n": users, "pw": password_hash},
         )
         # Added after the buyers, so key-user-N stays user id N + 1.
         conn.execute(
             text(
-                "INSERT INTO users (name, api_key_hash, is_admin, is_support) "
-                "VALUES ('Support', :key, false, true)"
+                "INSERT INTO users"
+                " (name, api_key_hash, is_admin, is_support, email, password_hash) "
+                "VALUES ('Support', :key, false, true, :email, :pw)"
             ),
-            {"key": hash_key(SUPPORT_KEY)},
+            {"key": hash_key(SUPPORT_KEY), "email": SUPPORT_EMAIL, "pw": password_hash},
         )
         conn.execute(
             text(

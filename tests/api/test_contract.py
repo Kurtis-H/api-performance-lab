@@ -12,6 +12,7 @@ import itertools
 import pytest
 import schemathesis
 from hypothesis import HealthCheck, settings
+from schemathesis.specs.openapi.checks import positive_data_acceptance
 
 from app.seed import user_key
 from tests.api.conftest import EXTRA_ADMIN_KEYS, SUPPORT_KEYS
@@ -35,8 +36,29 @@ def filter_query(ctx, query) -> bool:
     return set(query) <= declared
 
 
+# A new password must also not be a common one or the email address. The spec
+# states the length rule but can't list every common password, and Schemathesis
+# tries "000000000000" first. So on these two operations a 400 is fine when it
+# names a password rule (its fuzzed bad bodies trip the length rule too). The
+# rules themselves are tested in test_auth.py.
+PASSWORD_RULES = {"/auth/register", "/auth/password"}
+RULE_MESSAGES = {
+    "Use at least 12 characters",
+    "Use at most 128 characters",
+    "That password is too common; choose another",
+    "Don't use your email address as your password",
+}
+
+
+@schemathesis.check
+def password_rejections_name_a_rule(ctx, response, case) -> None:
+    # A body that isn't JSON at all gets FastAPI's own 400; that's fine too.
+    if case.path in PASSWORD_RULES and response.status_code == 400 and isinstance(case.body, dict):
+        assert response.json().get("detail") in RULE_MESSAGES, response.text
+
+
 # Spread generated requests over many keys so the rate limiter doesn't turn
-# most of them into 429s. Users 60-99 are left alone by the other tests.
+# most of them into 429s. The users fixture skips 60-99 (see conftest.py).
 _user_keys = itertools.cycle([user_key(n) for n in range(60, 100)])
 # Not ADMIN_KEY: the new_event fixture and the layout tests lean on it, and
 # fuzzing every admin route with it as well can push it past the rate limit.
@@ -57,4 +79,11 @@ def test_api_matches_its_contract(case) -> None:
         key = next(_support_keys)
     else:
         key = next(_user_keys)
-    case.call_and_validate(headers={"X-API-Key": key})
+    if case.path in PASSWORD_RULES:
+        case.call_and_validate(
+            headers={"X-API-Key": key},
+            excluded_checks=[positive_data_acceptance],
+            additional_checks=[password_rejections_name_a_rule],
+        )
+    else:
+        case.call_and_validate(headers={"X-API-Key": key})

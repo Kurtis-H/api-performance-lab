@@ -34,13 +34,33 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
     # SHA-256 of the key, hex; the key itself is never stored (app/keys.py).
-    api_key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Null for accounts made by signing up: they sign in with a password.
+    api_key_hash: Mapped[str | None] = mapped_column(
+        String(64), unique=True, index=True, nullable=True
+    )
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     # Support staff can look up orders and buyers (and nothing else); every
     # lookup they make is written to support_audit.
     is_support: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-    # Where receipts go; null means no email is sent.
+    # Where receipts go, and the sign-in name; null means no email is sent.
+    # Unique ignoring case (ix_users_email_lower).
     email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    # Argon2id (app/auth.py); null means this account can't sign in with a password.
+    password_hash: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class AuthSession(Base):
+    """A signed-in session. Only the token's SHA-256 is kept (app/auth.py)."""
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set at sign-out or a password change; the session is over from then on.
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Event(Base):
@@ -387,6 +407,19 @@ def _add_cancellations(engine: Engine) -> None:
         conn.execute(text("ALTER TABLE support_audit ADD COLUMN IF NOT EXISTS note VARCHAR(200)"))
 
 
+def _add_passwords(engine: Engine) -> None:
+    """Migrate a database from before email and password sign-in."""
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE users ALTER COLUMN api_key_hash DROP NOT NULL"))
+        conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash VARCHAR(200)"))
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email_lower ON users (lower(email)) "
+                "WHERE email IS NOT NULL"
+            )
+        )
+
+
 def _add_email_outbox(engine: Engine) -> None:
     """Migrate a database from before email receipts.
 
@@ -433,6 +466,7 @@ def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     _add_support(engine)
     _add_cancellations(engine)
     _add_email_outbox(engine)
+    _add_passwords(engine)
     with engine.begin() as conn:
         if with_seat_index:
             conn.execute(

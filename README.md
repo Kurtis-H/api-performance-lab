@@ -40,7 +40,7 @@ Quote your reference if you contact us.
 
 ## The problems
 
-Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap and the mail outage are measured with pytest.
+Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap, the mail outage and the two sign-in problems are measured with pytest.
 
 | Problem | Switch on | What it does to the API | Caught by |
 |---|---|---|---|
@@ -57,8 +57,10 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [Double refund](docs/problems/double-refund.md) | `double_refund` | 10 cancels at once all succeed: 10 refunds, and 40 shirts back in stock for an order of 4 | 10-cancel contention test (pytest) |
 | [Flag only hidden in the website](docs/problems/unenforced-flag.md) | `unenforced_flag` | with the shop flag off, the website hides it but the API still sells products to anyone who calls it | flag-off tests that call the API directly (pytest) |
 | [Receipt sent inside the request](docs/problems/receipt-in-request.md) | `receipt_in_request` | with the mail server down, 10 of 10 orders fail with 500 instead of 0; healthy mail hides it | mail-outage test (pytest) |
+| [Sign-in tells who has an account](docs/problems/login-enumeration.md) | `login_enumeration` | a failed sign-in says "No account with that email" or "Wrong password", and an unknown email answers 4x faster; both are still 401 | same-response and timing tests (pytest) |
+| [Signing out doesn't end the session](docs/problems/session-survives-logout.md) | `session_survives_logout` | sign-out returns 204 and the app looks signed out, but a copy of the token keeps working for 12 hours | reuse-after-sign-out test (pytest, and k6 for every buyer) |
 
-Ten of the thirteen don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Twelve of the fifteen don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -67,9 +69,10 @@ Ten of the thirteen don't show up in a normal load test at all. Each page explai
 | API | pytest + httpx against a live server | Behavior of every endpoint, including the unhappy paths |
 | Security | pytest | OWASP API Top 10: broken object-level auth, auth, mass assignment, rate limits, admin-only functions, bad input |
 | Contract and fuzzing | [Schemathesis](https://schemathesis.readthedocs.io/) | Every response matches the OpenAPI spec, for generated valid *and* invalid requests |
+| Sign-in | pytest (`tests/api/test_auth.py`, 41 tests) | Functional, happy path, negative, and security cases for email and password sign-in. See [Sign in](#sign-in) |
 | Concurrency | pytest, 50 threads on a barrier | 50 buyers, 1 seat: exactly 1 succeeds |
 | Failure handling | pytest, with a locked table and an unreachable database | A lock fails fast with `503`, an outage is `503` with `Retry-After`, `/ready` follows the database. Fault injection against the deployed stack is in [resilience-lab](https://github.com/Kurtis-H/resilience-lab) |
-| End to end | Postman collection run by Newman | A tester's walkthrough with 57 assertions |
+| End to end | Postman collection run by Newman | A tester's walkthrough with 72 assertions, including sign-in |
 | Consumer contracts | [Pact](https://docs.pact.io/) | Replays the contracts [booking-web](https://github.com/Kurtis-H/booking-web) and [booking-mobile](https://github.com/Kurtis-H/booking-mobile) record, so a change that would break either app fails here first |
 | Load | k6 | Smoke, load, stress, spike, soak, race and flash-crowd scenarios. The traffic mix covers all 16 endpoints a buyer or support agent uses (browsing, flags, holds, the shop, quotes, orders, cancels, support lookups), each with a p95 threshold and a query budget |
 | Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, p95 latency more than doubles (judged on endpoints with at least 500 requests in the baseline, where p95 is stable; the rest still have k6's absolute p95 thresholds), or an endpoint under load is missing from the baseline. The baseline is the median of 12 CI runs (`--merge`), since p95 on shared runners varies about 4x between runs; query counts were identical in all 12 |
@@ -117,6 +120,7 @@ PERF_BUGS=n_plus_one docker compose up -d api    # switch a problem on and watch
 | `soak.js` | 30 users, 30 min (`SOAK_DURATION`) | Memory grows < 5 MB/min after warm-up |
 | `race.js` | 50 users buy one seat at the same instant | Exactly 1 wins |
 | `hot_event.js` | 100 users on one event's stats | Report computed once per cache window |
+| `login.js` | buyers sign in, use the session and sign out at 20/s, while an attacker guesses one account's password at 20/s | Sign-in p95 < 500 ms; every session works and is dead after sign-out; at most 5 guesses are ever checked and none succeed. On 2 cores, sign-in holds about 40/s before slowing (Argon2 is slow on purpose) |
 
 The traffic mix (`perf/k6/lib/traffic.js`) is 60% browsing, 25% stats on popular events and 15% buying. The seat-map request deliberately leaves `limit` off, like many real front ends do.
 
@@ -128,7 +132,7 @@ Every push and pull request runs:
 * **Every problem is real and caught:** `prove_problems.py`
 * **Consumer contracts (Pact):** checks out the apps' `pacts/`, replays every interaction against the real API, then runs `scripts/prove_contracts.py` once per app: three breaking changes (a renamed field, 400 instead of 409, 403 instead of 404) must fail both contracts, a change to a field no app uses must fail neither, and dropping seat labels from orders must fail booking-web's contract but not booking-mobile's (the mobile app copes without them)
 * **Postman collection (Newman)**
-* **Load tests and regression gate:** seeds 1,000,000 seats, runs smoke, load, race and flash-crowd scenarios, posts the gate table to the job summary, then **switches the missing index on and checks the gate fails**
+* **Load tests and regression gate:** seeds 1,000,000 seats, runs smoke, load, race, flash-crowd and sign-in-under-attack scenarios, posts the gate table to the job summary, then **switches the missing index on and checks the gate fails**
 * **Grafana and Prometheus stack:** starts the Docker stack, checks the API is scraped, the dashboard loads and k6 metrics arrive
 * **CodeQL** on the Python, the k6 JavaScript and the workflows; Dependabot for pip, Actions and Docker
 
@@ -250,6 +254,42 @@ Support staff help buyers with their orders. They have a role of their own, sepa
 * **Support can't read their own trail.** Only admins read the audit log, so it can't be checked or worked around by the people it records.
 
 The seed data has a support account, `key-support`. Existing databases are migrated in place: older orders get references in the same format.
+
+## Sign in
+
+Buyers and support staff sign in with an email and a password:
+
+```bash
+curl -s localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email": "user1@example.test", "password": "booking-demo-password"}'
+# {"token": "...", "expires_at": "...", "user": {"id": 1, ...}}
+curl -s localhost:8000/orders -H "Authorization: Bearer $TOKEN"
+```
+
+Every seeded account uses `booking-demo-password`; support is `support@example.test`. API keys (`X-API-Key`) still work, for test tools and scripts.
+
+| Endpoint | Does |
+|---|---|
+| `POST /auth/register` | Creates an account and signs you in (`201`). `409` if the email is taken, `400` with the reason if the password breaks a rule |
+| `POST /auth/login` | Starts a 12-hour session. Wrong email or wrong password: the same `401` |
+| `GET /auth/me` | Who is signed in |
+| `POST /auth/logout` | Ends the session on the server (`204`); the token stops working at once |
+| `POST /auth/password` | Changes the password (needs the current one) and ends every other session |
+
+How it's built, and the test for each choice:
+
+| Choice | Why | Tested by |
+|---|---|---|
+| Argon2id, 19 MiB, 2 passes (OWASP's minimum); rehashed at sign-in when the cost goes up | A stolen database is slow to crack | `test_only_hashes_are_stored`, `test_an_old_cheaper_hash_is_upgraded_at_sign_in` |
+| 12 to 128 characters, not a common password, not your email; spaces and any characters count (NIST 800-63B: length over composition rules) | Length is what makes a password strong | `test_weak_passwords_are_refused_with_the_reason`, `test_length_limits_are_inclusive`, `test_passwords_keep_spaces_and_any_characters` |
+| One message for a wrong email or password, and a dummy hash check for unknown emails | No list of who has an account, by message or by timing | [login_enumeration](docs/problems/login-enumeration.md) |
+| 5 failures per account in 15 minutes, then `429` with `Retry-After`, even for the right password; unknown emails count too | Brute force on one account | `test_too_many_wrong_passwords_lock_that_account_for_a_while`, `login.js` under load |
+| 30 failures per address per minute | Password spraying: one guess at many accounts | `test_one_address_trying_many_accounts_is_throttled` |
+| 20 sign-ups per address per hour | Sign-up has to say an email is taken, so it can't be used to check emails in bulk | `test_one_address_can_only_make_so_many_accounts` |
+| Random 32-byte token; only its SHA-256 is stored; checked against the server on every request | A database leak doesn't hand out sessions; sign-out really ends them | [session_survives_logout](docs/problems/session-survives-logout.md), `test_a_session_ends_when_it_expires` |
+| A bearer token, not a cookie | No cross-site request forgery to defend against | |
+| `Cache-Control: no-store` on every sign-in and signed-in response | A shared computer's cache doesn't keep tokens or account pages | `test_nothing_about_a_session_is_cached` |
+| Emails compared without case or surrounding spaces; control characters refused | `A@B.test` is `a@b.test`; a NUL byte used to crash Postgres with a `500` (found by the contract fuzzing) | `test_email_ignores_case_and_spaces`, `test_control_characters_in_an_email_are_rejected_not_a_crash` |
 
 ## Security
 
