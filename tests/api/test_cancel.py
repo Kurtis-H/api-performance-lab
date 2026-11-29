@@ -310,3 +310,22 @@ def test_a_reason_must_be_plain_text(client: httpx.Client, user: str) -> None:
     assert bad.status_code == 422
     fine = client.post(path, headers=SUPPORT, json={"reason": "Refund, please.\nCalled twice."})
     assert fine.status_code == 200, fine.text
+
+
+def test_cancelling_costs_the_same_queries_however_many_products(
+    client: httpx.Client, users
+) -> None:
+    # Restocking ran one UPDATE per product, so a bigger order cost more
+    # queries to cancel. Found while setting the load test's query budgets.
+    def cancel_queries(n_products: int) -> int:
+        me = users.key()
+        shirts = [product(client, stock=50) for _ in range(n_products)]
+        order = buy(
+            client, me, products=[{"product_id": s["id"], "quantity": 2} for s in shirts]
+        ).json()
+        cancelled = cancel(client, me, order["id"])
+        assert cancelled.status_code == 200, cancelled.text
+        assert all(stock(client, s["id"]) == 50 for s in shirts)  # all of it came back
+        return int(cancelled.headers["X-DB-Queries"])
+
+    assert cancel_queries(1) == cancel_queries(5)
