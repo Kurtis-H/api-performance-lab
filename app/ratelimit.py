@@ -23,6 +23,10 @@ class RateLimiter:
         self._clock = clock
         self._buckets: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
+        # Keys are forgotten once their bucket has refilled (see _sweep), so the
+        # table holds only keys that are limited right now, however many
+        # different keys (emails, addresses) have been seen.
+        self._sweep_at = 1024
 
     @property
     def enabled(self) -> bool:
@@ -36,11 +40,30 @@ class RateLimiter:
         with self._lock:
             tokens, last = self._buckets.get(key, (float(self.capacity), now))
             tokens = min(self.capacity, tokens + (now - last) * self.refill_per_second)
+            if len(self._buckets) >= self._sweep_at:
+                self._sweep(now)
             if tokens >= 1:
                 self._buckets[key] = (tokens - 1, now)
                 return None
             self._buckets[key] = (tokens, now)
             return (1 - tokens) / self.refill_per_second
+
+    def _sweep(self, now: float) -> None:
+        """Drop every key whose bucket has refilled: a full bucket is the same as
+        no bucket. Called with the lock held, when the table reaches _sweep_at.
+        If most keys are still limited, the next sweep waits until the table
+        has doubled, so sweeping stays cheap on average."""
+        self._buckets = {
+            key: (tokens, last)
+            for key, (tokens, last) in self._buckets.items()
+            if tokens + (now - last) * self.refill_per_second < self.capacity
+        }
+        self._sweep_at = max(1024, 2 * len(self._buckets))
+
+    def __len__(self) -> int:
+        """How many keys are tracked (for tests and monitoring)."""
+        with self._lock:
+            return len(self._buckets)
 
     def peek(self, key: str) -> float | None:
         """Like check(), but takes no token: is this key out of tokens right now?"""

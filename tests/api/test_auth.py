@@ -444,3 +444,35 @@ def test_nothing_about_a_session_is_cached(client: httpx.Client) -> None:
     me = client.get("/auth/me", headers=bearer(signed_in.json()["token"]))
     assert me.headers["Cache-Control"] == "no-store"
     assert "password" not in me.text and "hash" not in me.text
+
+
+def test_ended_sessions_are_deleted_at_the_next_sign_in(
+    client: httpx.Client, engine: Engine
+) -> None:
+    # Pentest-scan B2: every sign-in used to leave a row forever.
+    email = new_email()
+    first = register(client, email).json()["token"]
+    client.post("/auth/logout", headers=bearer(first))
+    for _ in range(3):
+        client.post("/auth/logout", headers=bearer(login(client, email).json()["token"]))
+    login(client, email)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT count(*) FROM auth_sessions s JOIN users u ON u.id = s.user_id "
+                "WHERE u.email = :e"
+            ),
+            {"e": email},
+        ).scalar_one()
+    assert rows == 1  # only the live one
+
+
+def test_a_refused_password_doesnt_use_up_a_sign_up(own_app: Any) -> None:
+    # Pentest-scan B4. A taken email still counts (BP-13).
+    api = own_app(signups_per_hour=2)
+    codes = [register(api, password="too short").status_code for _ in range(5)]
+    assert codes == [400] * 5
+    taken = new_email()
+    assert register(api, taken).status_code == 201
+    assert register(api, taken).status_code == 409
+    assert register(api).status_code == 429
