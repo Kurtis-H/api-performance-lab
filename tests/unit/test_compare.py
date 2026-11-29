@@ -76,6 +76,17 @@ def test_endpoint_missing_from_run_fails() -> None:
     assert [f.metric for f in findings if not f.ok] == ["requests"]
 
 
+def test_endpoint_missing_from_baseline_fails() -> None:
+    # The load test gained an endpoint the baseline doesn't have: it must not
+    # go ungated.
+    current = k6_summary()
+    current["metrics"]["http_req_duration{name:GET /flags}"] = {"values": {"med": 1, "p(95)": 2}}
+    current["metrics"]["http_reqs{name:GET /flags}"] = {"values": {"count": 50}}
+    findings = compare(extract(current), BASELINE)
+    missing = [f for f in findings if f.endpoint == "GET /flags"]
+    assert [(f.metric, f.ok) for f in missing] == [("not in baseline", False)]
+
+
 def test_markdown_flags_regressions() -> None:
     table = to_markdown(compare(extract(k6_summary(queries=21)), BASELINE))
     assert "1 regression(s)" in table

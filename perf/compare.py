@@ -9,6 +9,8 @@ Rules, per endpoint:
   * p95 latency: fails when above baseline * (1 + tolerance) + slack_ms.
     CI machines vary, so this gate is deliberately loose.
   * error rate (whole run): fails when it rises more than 1 point.
+  * coverage: an endpoint in the run but not in the baseline fails, so a new
+    endpoint can't go ungated. Save a new baseline with --update.
 """
 
 from __future__ import annotations
@@ -95,6 +97,11 @@ def compare(
                 now["p95_ms"] <= p95_limit,
             )
         )
+
+    # An endpoint the load test now covers but the baseline doesn't would go
+    # ungated: fail until the baseline is updated to include it.
+    for name in sorted(set(current["endpoints"]) - set(baseline["endpoints"])):
+        findings.append(Finding(name, "not in baseline", None, None, None, False))
 
     err_limit = round(baseline["error_rate"] + ERROR_RATE_SLACK, 4)
     findings.append(
