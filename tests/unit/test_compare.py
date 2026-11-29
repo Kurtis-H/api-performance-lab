@@ -90,7 +90,7 @@ def test_endpoint_missing_from_baseline_fails() -> None:
 def test_markdown_flags_regressions() -> None:
     table = to_markdown(compare(extract(k6_summary(queries=21)), BASELINE))
     assert "1 regression(s)" in table
-    assert "| `GET /events` | queries_max | 2 | 21 | 2 | ❌ REGRESSION |" in table
+    assert "| `GET /events` | queries_max | 2 | 21 | 2 | **REGRESSION** |" in table
 
 
 def test_cli_update_then_compare(tmp_path: Path) -> None:
