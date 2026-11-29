@@ -915,15 +915,16 @@ def create_app(
     def set_flag(
         name: Annotated[str, Path(max_length=40)],
         body: FlagIn,
-        _admin: Annotated[AuthUser, Depends(admin_user)],
+        admin: Annotated[AuthUser, Depends(admin_user)],
     ) -> FlagOut:
         """Turn a feature on or off, or roll it out to a share of buyers.
 
         Raising the percent only adds buyers: everyone who had it keeps it.
+        Each change is recorded in the audit log (GET /admin/support-audit).
         """
         if name not in feature_flags.FLAGS:
             raise HTTPException(404, "No such flag")
-        return _flag_out(flags.set(name, body.enabled, body.rollout_percent))
+        return _flag_out(flags.set(name, body.enabled, body.rollout_percent, admin.id))
 
     def _flag_out(flag: feature_flags.Flag) -> FlagOut:
         return FlagOut(
