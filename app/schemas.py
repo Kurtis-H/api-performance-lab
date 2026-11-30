@@ -523,3 +523,30 @@ class SessionOut(BaseModel):
     token: str
     expires_at: datetime
     user: AccountOut
+
+
+class ChatIn(StrictModel):
+    message: str = Field(
+        min_length=1,
+        max_length=500,
+        pattern=rf"^[^{LINE_BREAKS_AND_CONTROLS}]*[^\s{LINE_BREAKS_AND_CONTROLS}][^{LINE_BREAKS_AND_CONTROLS}]*$",
+        description="One question, on one line.",
+        examples=["How long is a hold?"],
+    )
+
+
+class ChatSource(BaseModel):
+    id: str = Field(examples=["holds"])
+    title: str = Field(examples=["Holding seats"])
+
+
+class ChatOut(BaseModel):
+    """The assistant's reply, already checked by the guardrails."""
+
+    reply: str
+    sources: list[ChatSource] = Field(
+        description="The help articles the reply could draw on.", default_factory=list
+    )
+    guarded: bool = Field(
+        default=False, description="True when a guardrail changed or replaced the reply."
+    )

@@ -128,6 +128,13 @@ class Settings:
     db_statement_timeout_ms: int = 10_000
     db_lock_timeout_ms: int = 3_000
     db_connect_timeout_s: int = 5
+    # The support chatbot (app/chat.py): "rules" (deterministic, the default),
+    # "hostile" (obeys any instruction, to test the guardrails) or
+    # "ollama:<model>" for a local model at ollama_url. Messages per buyer per
+    # minute; 0 turns the limit off.
+    chat_model: str = "rules"
+    ollama_url: str = "http://localhost:11434"
+    chat_messages_per_minute: int = 20
 
     def has(self, bug: str) -> bool:
         if bug not in KNOWN_BUGS:
@@ -173,4 +180,7 @@ class Settings:
             db_statement_timeout_ms=_int_env("DB_STATEMENT_TIMEOUT_MS", 10_000),
             db_lock_timeout_ms=_int_env("DB_LOCK_TIMEOUT_MS", 3_000),
             db_connect_timeout_s=_int_env("DB_CONNECT_TIMEOUT_S", 5),
+            chat_model=os.environ.get("CHAT_MODEL", "rules") or "rules",
+            ollama_url=os.environ.get("OLLAMA_URL", "http://localhost:11434"),
+            chat_messages_per_minute=_int_env("CHAT_MESSAGES_PER_MINUTE", 20),
         )
