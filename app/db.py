@@ -109,6 +109,19 @@ class Order(Base):
     cancellation_sent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Card checkout (app/payments.py). All that's kept of the card: never its
+    # number, expiry or security code. Null for orders placed without a card.
+    payment_brand: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    payment_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    payment_charge_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Where merch is shipped; null when nothing is.
+    ship_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ship_line1: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ship_line2: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    ship_city: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    ship_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    ship_postal_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    ship_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
 
 
 class Product(Base):
@@ -457,6 +470,31 @@ def _add_email_outbox(engine: Engine) -> None:
         )
 
 
+def _add_payments(engine: Engine) -> None:
+    """Card checkout: what's kept of the card, and the shipping address."""
+    columns = {
+        "payment_brand": "VARCHAR(20)",
+        "payment_last4": "VARCHAR(4)",
+        "payment_charge_id": "VARCHAR(40)",
+        "ship_name": "VARCHAR(100)",
+        "ship_line1": "VARCHAR(100)",
+        "ship_line2": "VARCHAR(100)",
+        "ship_city": "VARCHAR(60)",
+        "ship_state": "VARCHAR(2)",
+        "ship_postal_code": "VARCHAR(10)",
+        "ship_country": "VARCHAR(2)",
+    }
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE orders "
+                + ", ".join(
+                    f"ADD COLUMN IF NOT EXISTS {name} {kind}" for name, kind in columns.items()
+                )
+            )
+        )
+
+
 def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     """Create tables, run the in-place migrations, then add or drop the seat index."""
     Base.metadata.create_all(engine)
@@ -467,6 +505,7 @@ def init_db(engine: Engine, with_seat_index: bool = True) -> None:
     _add_cancellations(engine)
     _add_email_outbox(engine)
     _add_passwords(engine)
+    _add_payments(engine)
     with engine.begin() as conn:
         if with_seat_index:
             conn.execute(

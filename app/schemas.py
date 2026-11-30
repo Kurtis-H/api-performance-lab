@@ -97,7 +97,56 @@ class ProductLineIn(StrictModel):
     quantity: Annotated[int, Field(ge=1, le=10), WholeNumber]
 
 
-class SeatOrderIn(StrictModel):
+CARD_NOTE = (
+    "Test cards only, such as 4242 4242 4242 4242 (docs/payments.md lists them all). "
+    "Never stored: the order keeps only the brand and last four digits."
+)
+
+
+class CardIn(StrictModel):
+    """A card to pay with. Required when card checkout is on for you (the card_checkout flag)."""
+
+    # Checked by the app (app.payments.card_problem) so a refusal can say why
+    # in words, as 400. The text limits keep the fuzzer's strings sensible.
+    number: str = Field(
+        min_length=1,
+        max_length=30,
+        description=CARD_NOTE + " Spaces and dashes are ignored.",
+        examples=["4242 4242 4242 4242"],
+    )
+    exp_month: Annotated[int, Field(ge=1, le=12), WholeNumber]
+    exp_year: Annotated[int, Field(ge=2000, le=2100), WholeNumber]
+    cvc: str = Field(
+        min_length=1,
+        max_length=10,
+        description="The security code: 3 digits, or 4 for American Express.",
+        examples=["123"],
+    )
+
+
+# Printable text with something other than spaces in it: an address goes on a
+# label and in emails, where a line break or control character could forge a line.
+ADDRESS_PATTERN = r"^[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f][^\x00-\x1f\x7f]*$"
+AddressText = Annotated[str, Field(min_length=1, max_length=100, pattern=ADDRESS_PATTERN)]
+
+
+class ShippingAddressIn(StrictModel):
+    """Where merch is sent. Required for an order with merch when card checkout is on."""
+
+    name: AddressText
+    line1: AddressText = Field(description="Street address.")
+    line2: AddressText | None = Field(default=None, description="Apartment, suite and so on.")
+    city: Annotated[str, Field(min_length=1, max_length=60, pattern=ADDRESS_PATTERN)]
+    state: str = Field(
+        min_length=2, max_length=2, description="Two-letter US state code, such as UT."
+    )
+    postal_code: str = Field(
+        min_length=5, max_length=10, description="ZIP code: 12345 or 12345-6789."
+    )
+    country: Literal["US"] = Field(default="US", description="US addresses only, for now.")
+
+
+class SeatQuoteIn(StrictModel):
     """Seats, with any products alongside."""
 
     seat_ids: list[SeatId] = Field(min_length=1, max_length=10)
@@ -105,12 +154,30 @@ class SeatOrderIn(StrictModel):
     promo_code: PromoCodeText | None = None
 
 
-class ShopOrderIn(StrictModel):
+class ShopQuoteIn(StrictModel):
     """Products only, such as merch, with no seats."""
 
     seat_ids: list[SeatId] = Field(default_factory=list, max_length=0)
     products: list[ProductLineIn] = Field(min_length=1, max_length=10)
     promo_code: PromoCodeText | None = None
+
+
+# A quote is only a price: it takes no card or address.
+QuoteIn = SeatQuoteIn | ShopQuoteIn
+
+
+class SeatOrderIn(SeatQuoteIn):
+    """Seats, with any products alongside."""
+
+    payment: CardIn | None = None
+    shipping_address: ShippingAddressIn | None = None
+
+
+class ShopOrderIn(ShopQuoteIn):
+    """Products only, such as merch, with no seats."""
+
+    payment: CardIn | None = None
+    shipping_address: ShippingAddressIn | None = None
 
 
 # An order has seats, products or both. Prices always come from the server:
@@ -193,6 +260,23 @@ class OrderItemOut(BaseModel):
     price_cents: int
 
 
+class PaymentOut(BaseModel):
+    """How an order was paid. Only these two details of a card are ever kept."""
+
+    brand: str = Field(examples=["visa"])
+    last4: str = Field(examples=["4242"])
+
+
+class ShippingAddressOut(BaseModel):
+    name: str
+    line1: str
+    line2: str | None = None
+    city: str
+    state: str
+    postal_code: str
+    country: str
+
+
 class OrderOut(BaseModel):
     id: int
     reference: str = Field(
@@ -213,6 +297,13 @@ class OrderOut(BaseModel):
     )
     cancelled_at: datetime | None = None
     refund_cents: int = Field(default=0, description="Refunded on cancelling: the full total.")
+    payment: PaymentOut | None = Field(
+        default=None,
+        description="The card paid with; null for orders placed without card checkout.",
+    )
+    shipping_address: ShippingAddressOut | None = Field(
+        default=None, description="Where the merch goes; null when nothing is shipped."
+    )
 
 
 class OrderPage(BaseModel):

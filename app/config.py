@@ -83,6 +83,11 @@ class Settings:
     # a while (pentest BP-10): this many per window. 0 turns it off.
     promo_failures_per_window: int = 5
     promo_failure_window_seconds: int = 600
+    # Refused cards per buyer (invalid, not a test card, or declined) before
+    # every card is refused with 429 for a while: the defense against card
+    # testing, where stolen numbers are tried one after another. 0 turns it off.
+    card_failures_per_window: int = 5
+    card_failure_window_seconds: int = 900
     # Email receipts (app/mail.py): sent through this SMTP server. Empty turns
     # email off; orders still record that their receipt is owed.
     smtp_host: str = ""
@@ -145,6 +150,8 @@ class Settings:
             hold_cooldown_seconds=_int_env("HOLD_COOLDOWN_SECONDS", 600),
             promo_failures_per_window=_int_env("PROMO_FAILURES_PER_WINDOW", 5),
             promo_failure_window_seconds=_int_env("PROMO_FAILURE_WINDOW_SECONDS", 600),
+            card_failures_per_window=_int_env("CARD_FAILURES_PER_WINDOW", 5),
+            card_failure_window_seconds=_int_env("CARD_FAILURE_WINDOW_SECONDS", 900),
             smtp_host=os.environ.get("SMTP_HOST", ""),
             smtp_port=_int_env("SMTP_PORT", 25),
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),

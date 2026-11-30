@@ -28,16 +28,22 @@ import logging
 import threading
 from dataclasses import dataclass
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 log = logging.getLogger("booking.flags")
 
 # name: what it controls. New flags start enabled for everyone, so adding one
-# changes nothing until an admin dials it down.
+# changes nothing until an admin dials it down, except those in STARTS_OFF.
 FLAGS: dict[str, str] = {
     "shop": "Buying products (merch and event add-ons)",
     "promo_codes": "Using promo codes",
+    "card_checkout": "Paying by card at checkout, with a shipping address for merch",
 }
+
+# Flags that start off. card_checkout makes a card part of every order, so
+# switching it on everywhere at once would break every client that doesn't
+# send one yet: it's rolled out by an admin once the clients are ready.
+STARTS_OFF = frozenset({"card_checkout"})
 
 
 @dataclass(frozen=True)
@@ -76,9 +82,21 @@ def create_table(engine: Engine) -> None:
         )
         for name in FLAGS:
             conn.execute(
-                text("INSERT INTO feature_flags (name) VALUES (:n) ON CONFLICT DO NOTHING"),
-                {"n": name},
+                text(
+                    "INSERT INTO feature_flags (name, enabled) VALUES (:n, :on) "
+                    "ON CONFLICT DO NOTHING"
+                ),
+                {"n": name, "on": name not in STARTS_OFF},
             )
+
+
+def reset_to_defaults(conn: Connection) -> None:
+    """Put every flag back the way it starts: for tests that change them."""
+    for name in FLAGS:
+        conn.execute(
+            text("UPDATE feature_flags SET enabled = :on, rollout_percent = 100 WHERE name = :n"),
+            {"n": name, "on": name not in STARTS_OFF},
+        )
 
 
 def _describe(enabled: bool, rollout_percent: int) -> str:

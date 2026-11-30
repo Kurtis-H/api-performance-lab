@@ -70,9 +70,10 @@ Twelve of the fifteen don't show up in a normal load test at all. Each page expl
 | Security | pytest | OWASP API Top 10: broken object-level auth, auth, mass assignment, rate limits, admin-only functions, bad input |
 | Contract and fuzzing | [Schemathesis](https://schemathesis.readthedocs.io/) | Every response matches the OpenAPI spec, for generated valid *and* invalid requests |
 | Sign-in | pytest (`tests/api/test_auth.py`, 41 tests) | Functional, happy path, negative, and security cases for email and password sign-in. See [Sign in](#sign-in) |
+| Card checkout | pytest (`tests/api/test_payments.py`), Schemathesis, Postman, k6 | Test cards only; every decline and refusal says why; shipping rules; the card number is never stored or echoed; card testing is cut off. See [Card checkout](#card-checkout) |
 | Concurrency | pytest, 50 threads on a barrier | 50 buyers, 1 seat: exactly 1 succeeds |
 | Failure handling | pytest, with a locked table and an unreachable database | A lock fails fast with `503`, an outage is `503` with `Retry-After`, `/ready` follows the database. Fault injection against the deployed stack is in [resilience-lab](https://github.com/Kurtis-H/resilience-lab) |
-| End to end | Postman collection run by Newman | A tester's walkthrough with 72 assertions, including sign-in |
+| End to end | Postman collection run by Newman | A tester's walkthrough with 93 assertions, including sign-in and card checkout |
 | Consumer contracts | [Pact](https://docs.pact.io/) | Replays the contracts [booking-web](https://github.com/Kurtis-H/booking-web) and [booking-mobile](https://github.com/Kurtis-H/booking-mobile) record, so a change that would break either app fails here first |
 | Load | k6 | Smoke, load, stress, spike, soak, race and flash-crowd scenarios. The traffic mix covers all 16 endpoints a buyer or support agent uses (browsing, flags, holds, the shop, quotes, orders, cancels, support lookups), each with a p95 threshold and a query budget |
 | Regression gate | `perf/compare.py` | Fails CI if queries per request rise at all, p95 latency more than doubles (judged on endpoints with at least 500 requests in the baseline, where p95 is stable; the rest still have k6's absolute p95 thresholds), or an endpoint under load is missing from the baseline. The baseline is the median of 12 CI runs (`--merge`), since p95 on shared runners varies about 4x between runs; query counts were identical in all 12 |
@@ -120,6 +121,7 @@ PERF_BUGS=n_plus_one docker compose up -d api    # switch a problem on and watch
 | `soak.js` | 30 users, 30 min (`SOAK_DURATION`) | Memory grows < 5 MB/min after warm-up |
 | `race.js` | 50 users buy one seat at the same instant | Exactly 1 wins |
 | `hot_event.js` | 100 users on one event's stats | Report computed once per cache window |
+| `checkout.js` | buyers pay by test card at 20/s (half for seats, half for merch shipped to an address), while one buyer card tests at 10/s | Order p95 < 500 ms; every order paid, with only the brand and last four digits shown; the card tester gets at most 5 cards checked and none approved after |
 | `login.js` | buyers sign in, use the session and sign out at 20/s, while an attacker guesses one account's password at 20/s | Sign-in p95 < 500 ms; every session works and is dead after sign-out; at most 5 guesses are ever checked and none succeed. On 2 cores, sign-in holds about 40/s before slowing (Argon2 is slow on purpose) |
 
 The traffic mix (`perf/k6/lib/traffic.js`) is 60% browsing, 25% stats on popular events and 15% buying. The seat-map request deliberately leaves `limit` off, like many real front ends do.
@@ -132,7 +134,7 @@ Every push and pull request runs:
 * **Every problem is real and caught:** `prove_problems.py`
 * **Consumer contracts (Pact):** checks out the apps' `pacts/`, replays every interaction against the real API, then runs `scripts/prove_contracts.py` once per app: three breaking changes (a renamed field, 400 instead of 409, 403 instead of 404) must fail both contracts, a change to a field no app uses must fail neither, and dropping seat labels from orders must fail booking-web's contract but not booking-mobile's (the mobile app copes without them)
 * **Postman collection (Newman)**
-* **Load tests and regression gate:** seeds 1,000,000 seats, runs smoke, load, race, flash-crowd and sign-in-under-attack scenarios, posts the gate table to the job summary, then **switches the missing index on and checks the gate fails**
+* **Load tests and regression gate:** seeds 1,000,000 seats, runs smoke, load, race, flash-crowd, sign-in-under-attack and card-checkout-under-card-testing scenarios, posts the gate table to the job summary, then **switches the missing index on and checks the gate fails**
 * **Grafana and Prometheus stack:** starts the Docker stack, checks the API is scraped, the dashboard loads and k6 metrics arrive
 * **CodeQL** on the Python, the k6 JavaScript and the workflows; Dependabot for pip, Actions and Docker
 
@@ -148,18 +150,19 @@ app/            FastAPI app, models, cache, rate limiters, key hashing, seed dat
   mail.py       receipt and cancellation emails, and the outbox sender
   tracing.py    OpenTelemetry spans for requests and SQL
   flags.py      feature flags and their per-buyer rollout
+  payments.py   the fake card processor: test cards only, nothing kept but brand and last four
   rules.py      business rules shared by the API and the mail sender
 tests/api/      live-server tests: functional, security, pentest fixes, concurrency, failure
                 handling, OpenAPI contract, consumer contracts (Pact), problems, email,
-                tracing, feature flags
-tests/unit/     config, cache, rate limiter, regression gate, flag rollout buckets
+                tracing, feature flags, card checkout
+tests/unit/     config, cache, rate limiter, regression gate, flag rollout buckets, card rules
 perf/k6/        k6 scenarios and the shared traffic mix
 perf/compare.py the regression gate; perf/baseline.json is its baseline
 scripts/        prove_problems.py and prove_contracts.py (each check must fail when it should),
                 serve.sh for running the API locally, screenshots.py for the pictures above
 postman/        Newman collection and environment
 monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
-docs/           one write-up per problem, plus findings.md
+docs/           one write-up per problem, plus findings.md, testing-login.md and payments.md
 ```
 
 ## Venue layouts
@@ -241,6 +244,16 @@ The rules, each with a test:
 * **Support cancels are audited, refused ones too.** A refused cancel is recorded with the reason and why it was refused. Reasons must be plain text: the fuzzer found that a NUL byte in a reason made the audit insert fail with a 500.
 
 Showing the deadline costs no extra queries. The queries that load an order's seats and products join their events, and placing an order gets the start times from the query that locks the seats (`FOR UPDATE OF seats`, so the events aren't locked). A first version made one more query per order, and the k6 query budget for `POST /orders` failed it in CI. The one case that still needs its own query is an order of add-ons for an event where the buyer's seats are in an earlier order.
+
+## Card checkout
+
+Orders can be paid by card, with a shipping address for merch, through a fake card processor that only takes **test cards** such as 4242 4242 4242 4242. All of it is in **[docs/payments.md](docs/payments.md)**: the test cards, the rules, and how each is tested.
+
+* **Only test cards.** Any other number is refused before the processor is called, so a real card is never charged.
+* **Nothing kept but the brand and last four.** The number, expiry and security code are never stored, logged or repeated back, not even in a 422. FastAPI's default 422 repeats the invalid value, so this API's handler drops it for every field, passwords included.
+* **A refused card changes nothing.** A declined card, or the processor failing (502), places no order: the seats stay for sale and no stock is taken.
+* **Card testing is cut off.** After 5 refused cards, every card a buyer tries is refused with 429 for a while, including a good one, so a list of stolen numbers can't be checked. The k6 checkout test found a race in the first version, 8 cards checked against a limit of 5, because attempts in flight all passed the check before any refusal was counted. Each attempt now holds a token from the start ([details](docs/payments.md#a-race-the-load-test-found)).
+* **Rolled out behind a flag.** `card_checkout` makes a card part of every order, so unlike the other flags it starts off. An admin turns it on once the clients send cards.
 
 ## Support console
 
@@ -334,7 +347,7 @@ The receipt test found a bug before merge: the cancel deadline was printed in th
 
 ## Feature flags
 
-Two features can be turned off or rolled out to a share of buyers: `shop` (buying products) and `promo_codes`. The flags are defined in code ([app/flags.py](app/flags.py)); admins change them but can't invent new ones.
+Three features can be turned off or rolled out to a share of buyers: `shop` (buying products), `promo_codes` and `card_checkout` (paying by card; see [Card checkout](#card-checkout)). The first two start on, and card checkout starts off. The flags are defined in code ([app/flags.py](app/flags.py)); admins change them but can't invent new ones.
 
 | Request | What it does |
 |---|---|
