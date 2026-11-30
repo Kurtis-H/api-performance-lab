@@ -208,3 +208,19 @@ def test_rate_limiter_keeps_keys_that_are_still_limited() -> None:
     for n in range(5000):
         limiter.check(f"other{n}")
     assert limiter.peek("attacker") is not None  # a sweep didn't let it off
+
+
+def test_a_token_given_back_can_be_taken_again_but_never_past_capacity() -> None:
+    now = [0.0]
+    limiter = RateLimiter(2, clock=lambda: now[0], window_seconds=600)
+    assert limiter.check("buyer") is None
+    assert limiter.check("buyer") is None
+    assert limiter.check("buyer") is not None  # both taken
+    limiter.give_back("buyer")
+    assert limiter.check("buyer") is None  # the one given back
+    limiter.give_back("buyer")
+    limiter.give_back("buyer")
+    limiter.give_back("buyer")  # more than were taken: capped
+    assert limiter.check("buyer") is None
+    assert limiter.check("buyer") is None
+    assert limiter.check("buyer") is not None

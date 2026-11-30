@@ -121,14 +121,15 @@ function order(key, body, name, expected) {
 
 // Half the orders are a seat, half are merch shipped to an address.
 export function buyer(data) {
-  const n = Math.floor(Math.random() * (USERS - 1)) + 1;
-  const i = __VU * 100000 + __ITER;
+  // Spread over the buyers by iteration: no randomness needed (or wanted).
+  const i = exec.scenario.iterationInTest;
+  const n = (i % (USERS - 1)) + 1;
   const merch = i % 2 === 0;
   const body = merch
     ? { products: [{ product_id: data.merch, quantity: 1 }], payment: VISA, shipping_address: ADDRESS }
-    : { seat_ids: [data.seats[(__VU * 997 + __ITER * 7) % data.seats.length]], payment: VISA };
+    : { seat_ids: [data.seats[Math.floor(i / 2) % data.seats.length]], payment: VISA };
   const res = order(`key-user-${n}`, body, "POST /orders (card)", [201, 409]);
-  // 409: two buyers drew the same seat; the API sold it once, which is right.
+  // 409 only if the run outlasts the seats: each seat is offered once.
   check(res, {
     "paid by card": (r) => r.status === 409 || r.json("payment.last4") === "4242",
     "never shows the card number": (r) => !r.body.includes("4242424242424242"),

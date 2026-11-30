@@ -75,6 +75,12 @@ Card testing is fraud where someone runs a list of stolen card numbers through a
 
 `CARD_FAILURES_PER_WINDOW` and `CARD_FAILURE_WINDOW_SECONDS` set it; `CARD_FAILURES_PER_WINDOW=0` turns it off.
 
+### A race the load test found
+
+The first version checked whether a buyer was blocked, called the processor, and counted the refusal when it came back. The k6 checkout test runs a card tester at 10 tries a second, and with CI's 50 ms processor delay it got **8 cards checked against a limit of 5**. Several tries were in flight at once, and each one passed the "blocked?" check before any refusal was counted.
+
+Now every card attempt takes a token when it starts, and gets it back unless the card is refused. The limit therefore bounds attempts in flight, not only finished ones. `test_card_testing_limit_holds_when_cards_are_tried_at_once` sends 12 declined cards at the same moment through a slow processor: the old code let all 12 through, and the fixed code checks at most 5. Approved cards and orders that fail for other reasons, such as a sold seat, a missing address or a processor outage, give their token back, so they never count against a buyer.
+
 ## Rolling it out: the `card_checkout` flag
 
 A card is required whenever card checkout is on. Turning it on everywhere at once would break every client that doesn't send one yet, so `card_checkout` is the one flag that **starts off**. An admin rolls it out once the clients are ready, to a percentage of buyers or to everyone:

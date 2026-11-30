@@ -11,6 +11,8 @@ stored, echoed back, or charged when the order fails.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -329,3 +331,44 @@ def test_with_card_checkout_off_orders_work_as_before(client: Any, user: str) ->
     )
     assert with_card.status_code == 403
     assert "isn't available to you yet" in with_card.json()["detail"]
+
+
+def test_card_testing_limit_holds_when_cards_are_tried_at_once(
+    settings: Settings, engine: Engine
+) -> None:
+    """Found by the k6 checkout test: counting refusals after the processor
+    answered let attempts in flight together through, 8 against a limit of 5.
+    Each attempt now holds a token from the start."""
+    slow = replace(settings, payment_delay_ms=200)
+    try:
+        with TestClient(create_app(slow)) as api:
+            set_flag(api, "card_checkout", True)
+            seat, _ = seat_and_merch(api)
+            body = {"seat_ids": [seat], "payment": card("4000000000000002")}
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                statuses = list(
+                    pool.map(
+                        lambda _: (
+                            api.post("/orders", headers={"X-API-Key": BUYER}, json=body).status_code
+                        ),
+                        range(12),
+                    )
+                )
+    finally:
+        with engine.begin() as conn:
+            reset_to_defaults(conn)
+    assert statuses.count(402) <= 5, statuses
+    assert statuses.count(429) >= 7, statuses
+
+
+def test_good_cards_and_other_failures_do_not_count_toward_the_limit(
+    shop: TestClient, user: str
+) -> None:
+    seat, merch = seat_and_merch(shop)
+    no_address = {"products": [{"product_id": merch, "quantity": 1}], "payment": VISA}
+    for _ in range(8):
+        # Approved, or refused for something other than the card: neither counts.
+        assert buy(shop, user, **no_address).status_code == 400
+        assert buy(shop, user, products=[{"product_id": merch, "quantity": 1}], payment=VISA,
+                   shipping_address=HOME).status_code == 201  # fmt: skip
+    assert buy(shop, user, seat_ids=[seat], payment=VISA).status_code == 201

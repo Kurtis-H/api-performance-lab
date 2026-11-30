@@ -48,6 +48,19 @@ class RateLimiter:
             self._buckets[key] = (tokens, now)
             return (1 - tokens) / self.refill_per_second
 
+    def give_back(self, key: str) -> None:
+        """Return a token taken by check(), for an attempt that turned out not
+        to count: take one when an attempt starts, give it back unless it fails.
+        Unlike counting failures after the fact, this bounds attempts that are
+        in flight at once, not only the ones already finished."""
+        if not self.enabled:
+            return
+        now = self._clock()
+        with self._lock:
+            tokens, last = self._buckets.get(key, (float(self.capacity), now))
+            tokens = min(self.capacity, tokens + (now - last) * self.refill_per_second)
+            self._buckets[key] = (min(self.capacity, tokens + 1), now)
+
     def _sweep(self, now: float) -> None:
         """Drop every key whose bucket has refilled: a full bucket is the same as
         no bucket. Called with the lock held, when the table reaches _sweep_at.

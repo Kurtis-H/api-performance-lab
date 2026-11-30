@@ -68,8 +68,13 @@ def add_routes(app: FastAPI, c: Context) -> None:
     def _cards_allowed(user: AuthUser) -> None:
         """Refuse every card for a while once a buyer has had too many refused:
         card testing, where a list of stolen numbers is tried one by one. Checked
-        before the card is, so a good number after the limit isn't confirmed."""
-        blocked = card_failures.peek(str(user.id))
+        before the card is, so a good number after the limit isn't confirmed.
+
+        Every card attempt takes a token up front, and gets it back unless the
+        card is refused (_give_back). Peeking first and counting refusals after
+        the processor answers let attempts in flight together all through: the
+        k6 checkout test found 8 cards checked against a limit of 5."""
+        blocked = card_failures.check(str(user.id))
         if blocked is not None:
             payments.PAYMENTS.labels("blocked").inc()
             raise HTTPException(
@@ -78,9 +83,12 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 headers={"Retry-After": RateLimiter.retry_after_header(blocked)},
             )
 
-    def _refuse_card(user: AuthUser, status: int, message: str) -> HTTPException:
-        card_failures.check(str(user.id))
+    def _refuse_card(status: int, message: str) -> HTTPException:
+        # The attempt's token was taken in _cards_allowed: it stays taken.
         return HTTPException(status, message)
+
+    def _give_back(user: AuthUser) -> None:
+        card_failures.give_back(str(user.id))
 
     def _checkout(body: OrderIn, user: AuthUser) -> Checkout:
         """The card and address to use, checked in memory before any query.
@@ -104,7 +112,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         problem = payments.card_problem(card)
         if problem is not None:
             payments.PAYMENTS.labels("invalid").inc()
-            raise _refuse_card(user, 400, problem)
+            raise _refuse_card(400, problem)
         address = _address(body.shipping_address) if body.shipping_address else None
         return Checkout(card=card, address=address)
 
@@ -112,12 +120,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         if checkout.card is None:
             _charge_payment(settings)  # the stand-in for orders without card checkout
             return None
-        try:
-            return payments.charge(checkout.card, amount_cents, settings.payment_delay_ms)
-        except HTTPException as refused:
-            if refused.status_code == 402:
-                raise _refuse_card(user, 402, str(refused.detail)) from None
-            raise
+        return payments.charge(checkout.card, amount_cents, settings.payment_delay_ms)
 
     def _promo_allowed(user: AuthUser, code: str | None) -> None:
         """Refuse every promo code for a while once a buyer has had too many
@@ -191,126 +194,142 @@ def add_routes(app: FastAPI, c: Context) -> None:
             raise HTTPException(409, "The same seat is listed twice")
         _check_flags(body, user)
         checkout = _checkout(body, user)
+        # A card attempt holds one of the buyer's tokens until it's settled:
+        # given back unless the card is refused (see _cards_allowed).
+        owed = checkout.card is not None
+        try:
+            seats: list[Seat] = []
+            # When each event starts, for the order's cancellation deadline. It
+            # comes with the seats (a join, not a query of its own).
+            starts: dict[int, datetime] = {}
+            with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
+            if seat_ids and settings.has("race"):
+                # Problem: race. Read without locking, check, do slow work, then
+                # write unconditionally. Two buyers can both pass the check.
+                rows = session.execute(with_start.where(Seat.id.in_(seat_ids))).all()
+                seats = [seat for seat, _ in rows]
+                starts = {seat.event_id: start for seat, start in rows}
+                _check_seats(seats, seat_ids)
+                _check_holds(session, user, seat_ids)
+                _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
+            elif seat_ids:
+                # Fix: lock the rows (in id order, so overlapping orders can't
+                # deadlock) before checking them. A second buyer waits here and then
+                # sees the seat as sold.
+                # Only the seats are locked (OF seats), not their event.
+                rows = session.execute(
+                    with_start.where(Seat.id.in_(seat_ids))
+                    .order_by(Seat.id)
+                    .with_for_update(of=Seat)
+                ).all()
+                seats = [seat for seat, _ in rows]
+                starts = {seat.event_id: start for seat, start in rows}
+                _check_seats(seats, seat_ids)
+                # After the lock, in its own statement: see _check_holds.
+                _check_holds(session, user, seat_ids)
+                _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
 
-        seats: list[Seat] = []
-        # When each event starts, for the order's cancellation deadline. It
-        # comes with the seats (a join, not a query of its own).
-        starts: dict[int, datetime] = {}
-        with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
-        if seat_ids and settings.has("race"):
-            # Problem: race. Read without locking, check, do slow work, then
-            # write unconditionally. Two buyers can both pass the check.
-            rows = session.execute(with_start.where(Seat.id.in_(seat_ids))).all()
-            seats = [seat for seat, _ in rows]
-            starts = {seat.event_id: start for seat, start in rows}
-            _check_seats(seats, seat_ids)
-            _check_holds(session, user, seat_ids)
-            _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
-        elif seat_ids:
-            # Fix: lock the rows (in id order, so overlapping orders can't
-            # deadlock) before checking them. A second buyer waits here and then
-            # sees the seat as sold.
-            # Only the seats are locked (OF seats), not their event.
-            rows = session.execute(
-                with_start.where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update(of=Seat)
-            ).all()
-            seats = [seat for seat, _ in rows]
-            starts = {seat.event_id: start for seat, start in rows}
-            _check_seats(seats, seat_ids)
-            # After the lock, in its own statement: see _check_holds.
-            _check_holds(session, user, seat_ids)
-            _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
+            # The shop costs no queries for an order of seats alone.
+            # Problem oversell / promo_race: read without locking (the switches
+            # exist to prove the race tests catch it).
+            lines = shop.load_products(session, body.products, lock=not settings.has("oversell"))
+            shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
+            promo = _find_promo(session, user, body.promo_code, lock=not settings.has("promo_race"))
+            priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
+            if checkout.card is not None:
+                _check_shipping(checkout, lines)
 
-        # The shop costs no queries for an order of seats alone.
-        # Problem oversell / promo_race: read without locking (the switches
-        # exist to prove the race tests catch it).
-        lines = shop.load_products(session, body.products, lock=not settings.has("oversell"))
-        shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
-        promo = _find_promo(session, user, body.promo_code, lock=not settings.has("promo_race"))
-        priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
-        if checkout.card is not None:
-            _check_shipping(checkout, lines)
+            charge = _charge(checkout, user, priced.total_cents)
+            if charge is not None:
+                _give_back(user)  # approved: the attempt doesn't count against the buyer
+                owed = False
+            if seat_ids and settings.has("race"):
+                session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
+            else:
+                for seat in seats:
+                    seat.status = "sold"
+            for line in lines:
+                if line.product.stock is not None:
+                    line.product.stock -= line.quantity
+            if promo is not None:
+                promo.uses += 1
+                PROMO_USES.inc()
 
-        charge = _charge(checkout, user, priced.total_cents)
-        if seat_ids and settings.has("race"):
-            session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
-        else:
-            for seat in seats:
-                seat.status = "sold"
-        for line in lines:
-            if line.product.stock is not None:
-                line.product.stock -= line.quantity
-        if promo is not None:
-            promo.uses += 1
-            PROMO_USES.inc()
-
-        order = Order(
-            user_id=user.id,
-            total_cents=priced.total_cents,
-            discount_cents=priced.discount_cents,
-            promo_code=promo.code if promo else None,
-            reference=new_reference(),
-        )
-        if charge is not None:
-            order.payment_brand = charge.brand
-            order.payment_last4 = charge.last4
-            order.payment_charge_id = charge.charge_id
-        if checkout.address is not None:
-            a = checkout.address
-            order.ship_name, order.ship_line1, order.ship_line2 = a.name, a.line1, a.line2
-            order.ship_city, order.ship_state = a.city, a.state
-            order.ship_postal_code, order.ship_country = a.postal_code, a.country
-        session.add(order)
-        session.flush()
-        session.add_all(
-            OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
-        )
-        session.add_all(
-            OrderProduct(
-                order_id=order.id,
-                product_id=line.product.id,
-                quantity=line.quantity,
-                price_cents=line.product.price_cents,
+            order = Order(
+                user_id=user.id,
+                total_cents=priced.total_cents,
+                discount_cents=priced.discount_cents,
+                promo_code=promo.code if promo else None,
+                reference=new_reference(),
             )
-            for line in lines
-        )
-        # Add-ons for an event the buyer has seats at from an earlier order: the
-        # one case that needs its own query for a start time.
-        missing = {
-            line.product.event_id for line in lines if line.product.event_id is not None
-        } - starts.keys()
-        if missing:
-            for event_id, start in session.execute(
-                select(Event.id, Event.starts_at).where(Event.id.in_(missing))
-            ):
-                starts[event_id] = start
-        if settings.has("receipt_in_request") and settings.smtp_host:
-            # Problem: receipt_in_request. Email the receipt before the order
-            # commits: a mail server that's down or slow now fails or stalls
-            # the order, and a receipt goes out even if the commit then fails.
-            _send_receipt_now(settings, session, order, seats, lines)
-            order.receipt_sent_at = datetime.now(UTC)
-        session.commit()
-        ORDERS_CREATED.inc()
-        return _order_out(
-            order,
-            OrderParts(
-                items=[
-                    OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents)
-                    for s in seats
-                ],
-                products=[
-                    OrderProductOut(
-                        product_id=line.product.id,
-                        name=line.product.name,
-                        quantity=line.quantity,
-                        price_cents=line.product.price_cents,
-                    )
-                    for line in lines
-                ],
-                starts=list(starts.values()),
-            ),
-        )
+            if charge is not None:
+                order.payment_brand = charge.brand
+                order.payment_last4 = charge.last4
+                order.payment_charge_id = charge.charge_id
+            if checkout.address is not None:
+                a = checkout.address
+                order.ship_name, order.ship_line1, order.ship_line2 = a.name, a.line1, a.line2
+                order.ship_city, order.ship_state = a.city, a.state
+                order.ship_postal_code, order.ship_country = a.postal_code, a.country
+            session.add(order)
+            session.flush()
+            session.add_all(
+                OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
+            )
+            session.add_all(
+                OrderProduct(
+                    order_id=order.id,
+                    product_id=line.product.id,
+                    quantity=line.quantity,
+                    price_cents=line.product.price_cents,
+                )
+                for line in lines
+            )
+            # Add-ons for an event the buyer has seats at from an earlier order: the
+            # one case that needs its own query for a start time.
+            missing = {
+                line.product.event_id for line in lines if line.product.event_id is not None
+            } - starts.keys()
+            if missing:
+                for event_id, start in session.execute(
+                    select(Event.id, Event.starts_at).where(Event.id.in_(missing))
+                ):
+                    starts[event_id] = start
+            if settings.has("receipt_in_request") and settings.smtp_host:
+                # Problem: receipt_in_request. Email the receipt before the order
+                # commits: a mail server that's down or slow now fails or stalls
+                # the order, and a receipt goes out even if the commit then fails.
+                _send_receipt_now(settings, session, order, seats, lines)
+                order.receipt_sent_at = datetime.now(UTC)
+            session.commit()
+            ORDERS_CREATED.inc()
+            return _order_out(
+                order,
+                OrderParts(
+                    items=[
+                        OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents)
+                        for s in seats
+                    ],
+                    products=[
+                        OrderProductOut(
+                            product_id=line.product.id,
+                            name=line.product.name,
+                            quantity=line.quantity,
+                            price_cents=line.product.price_cents,
+                        )
+                        for line in lines
+                    ],
+                    starts=list(starts.values()),
+                ),
+            )
+        except HTTPException as failed:
+            if owed and failed.status_code != 402:  # only a decline counts here
+                _give_back(user)
+            raise
+        except Exception:
+            if owed:
+                _give_back(user)
+            raise
 
     @app.post(
         "/quote",
