@@ -54,7 +54,7 @@ The order comes back with how it was paid and where it's going:
   - on the test-card list
   - not expired, and no more than 20 years out
   - a 3-digit security code, or 4 digits for American Express
-- **Address checks:** US only, a two-letter state code (states, DC and the territories) and a 5- or 9-digit ZIP. Every line must be printable text with something besides spaces in it, with no line breaks or control characters (422). An address goes on labels and into emails, where a line break could forge a line.
+- **Address checks:** US only, a two-letter state code (states, DC and the territories) and a 5- or 9-digit ZIP. Every line must be printable text with something besides spaces in it, with no line breaks or control characters (422). That includes Unicode's own line breaks (U+2028, U+2029 and next line, U+0085) and the C1 controls, not only CR and LF: the pentest found those got through ([BP-15](https://github.com/Kurtis-H/booking-pentest/blob/main/REPORT.md)). An address goes on labels and into emails, where a line break could forge a line.
 - **Declines:** a declined card, or a processor failure, places no order. The seats stay for sale, no stock is taken, and no promo code use is counted.
 - **Quotes:** a quote takes no card. Its schema has no card or address fields, so sending them is a 422.
 

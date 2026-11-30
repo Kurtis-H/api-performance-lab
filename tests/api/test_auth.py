@@ -476,3 +476,9 @@ def test_a_refused_password_doesnt_use_up_a_sign_up(own_app: Any) -> None:
     assert register(api, taken).status_code == 201
     assert register(api, taken).status_code == 409
     assert register(api).status_code == 429
+
+
+@pytest.mark.parametrize("name", ["Ada\nLovelace", "Ada Lovelace", "Ada\u0085Lovelace", "Ada\x7f"])
+def test_a_name_has_no_line_breaks_or_control_characters(client: httpx.Client, name: str) -> None:
+    """The support console shows buyers' names: no line can be forged into one (pentest BP-15)."""
+    assert register(client, name=name).status_code == 422
