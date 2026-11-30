@@ -213,7 +213,20 @@ def test_shipping_addresses_are_checked(
 
 
 @pytest.mark.parametrize("field", ["name", "line1", "city"])
-@pytest.mark.parametrize("value", ["   ", "1 Main St\nX-Injected: yes", "a\x00b"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "   ",
+        "1 Main St\nX-Injected: yes",
+        "a\x00b",
+        # Unicode's own line breaks (pentest BP-15): splitlines() splits at each.
+        "1 Main St\u2028Deliver to: 9 Other Rd",
+        "1 Main St\u2029Deliver to: 9 Other Rd",
+        "1 Main St\u0085Deliver to: 9 Other Rd",
+        "1 Main St\x7f",
+    ],
+    ids=["blank", "newline", "nul", "line-separator", "paragraph-separator", "next-line", "delete"],
+)
 def test_address_lines_take_no_blanks_or_control_characters(
     shop: TestClient, user: str, field: str, value: str
 ) -> None:
@@ -372,3 +385,12 @@ def test_good_cards_and_other_failures_do_not_count_toward_the_limit(
         assert buy(shop, user, products=[{"product_id": merch, "quantity": 1}], payment=VISA,
                    shipping_address=HOME).status_code == 201  # fmt: skip
     assert buy(shop, user, seat_ids=[seat], payment=VISA).status_code == 201
+
+
+@pytest.mark.parametrize("line1", ["Café 12, Rue d'Été", "東京都千代田区 1-2-3", "Apt 2 · Unit B"])
+def test_addresses_in_any_script_are_taken(shop: TestClient, user: str, line1: str) -> None:
+    _, merch = seat_and_merch(shop)
+    response = buy(shop, user, products=[{"product_id": merch, "quantity": 1}], payment=VISA,
+                   shipping_address={**HOME, "line1": line1})  # fmt: skip
+    assert response.status_code == 201, response.text
+    assert response.json()["shipping_address"]["line1"] == line1

@@ -124,9 +124,18 @@ class CardIn(StrictModel):
     )
 
 
+# Characters that break a line or control a terminal, in ASCII and in Unicode:
+# C0 and C1 controls (CR, LF, NEL among them), and Unicode's line and paragraph
+# separators. ASCII's alone weren't enough (pentest BP-15): Python's
+# splitlines(), label printers and mail clients break a line at U+2028 too.
+LINE_BREAKS_AND_CONTROLS = r"\x00-\x1f\x7f-\x9f" + "\u2028\u2029"
 # Printable text with something other than spaces in it: an address goes on a
 # label and in emails, where a line break or control character could forge a line.
-ADDRESS_PATTERN = r"^[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f][^\x00-\x1f\x7f]*$"
+ADDRESS_PATTERN = (
+    rf"^[^{LINE_BREAKS_AND_CONTROLS}]*"
+    rf"[^\s{LINE_BREAKS_AND_CONTROLS}]"
+    rf"[^{LINE_BREAKS_AND_CONTROLS}]*$"
+)
 AddressText = Annotated[str, Field(min_length=1, max_length=100, pattern=ADDRESS_PATTERN)]
 
 
@@ -494,7 +503,7 @@ NEW_PASSWORD: JsonDict = {
 class RegisterIn(StrictModel):
     email: str = Field(max_length=254, pattern=EMAIL_PATTERN)
     password: str = Field(min_length=1, max_length=1000, json_schema_extra=NEW_PASSWORD)
-    name: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
+    name: str = Field(min_length=1, max_length=100, pattern=rf"^[^{LINE_BREAKS_AND_CONTROLS}]+$")
 
 
 class PasswordChangeIn(StrictModel):
