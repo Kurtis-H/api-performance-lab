@@ -63,7 +63,7 @@ from app.db import (
 from app.keys import hash_key
 from app.ratelimit import RateLimiter
 from app.routes import auth as auth_routes
-from app.routes import catalog, events, holds, ops, orders, support
+from app.routes import catalog, chat, events, holds, ops, orders, support
 from app.routes import flags as flag_routes
 from app.schemas import (
     EventStats,
@@ -447,6 +447,7 @@ def create_app(
     catalog.add_routes(app, context)
     holds.add_routes(app, context)
     support.add_routes(app, context)
+    chat.add_routes(app, context)
 
     # GET /flags takes an optional key: FastAPI documents every security
     # dependency as required, so say "no key, or the key" here ({} is none).

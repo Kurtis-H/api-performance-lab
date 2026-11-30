@@ -272,6 +272,10 @@ Support staff help buyers with their orders. They have a role of their own, sepa
 
 The seed data has a support account, `key-support`. Existing databases are migrated in place: older orders get references in the same format.
 
+## Support chatbot
+
+`POST /chat` answers a signed-in buyer's questions from the help center and their own orders. It assumes the model can be tricked, so the safety rules are in code: the model only ever sees the caller's own orders, and every reply is checked before it's sent for the system prompt, another buyer's order reference, emails, card numbers, and numbers or promises the help center doesn't contain. The tests prove it with a **hostile model** that obeys every instruction: each attack gets nothing out. It runs on deterministic rules by default, or on a free local model through Ollama (`CHAT_MODEL=ollama:llama3.1`). Details, the eval set and the limits: **[docs/chatbot.md](docs/chatbot.md)**.
+
 ## Sign in
 
 Buyers and support staff sign in with an email and a password:
