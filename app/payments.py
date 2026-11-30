@@ -89,6 +89,7 @@ class Charge:
     charge_id: str
     brand: str
     last4: str
+    amount_cents: int = 0
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -147,7 +148,18 @@ def charge(card: Card, amount_cents: int, delay_ms: int = 0) -> Charge:
     if outcome is not Outcome.APPROVED:
         status, message = DECLINES[outcome]
         raise HTTPException(status, message)
-    return Charge(charge_id=f"ch_test_{secrets.token_hex(12)}", brand=brand, last4=digits[-4:])
+    return Charge(
+        charge_id=f"ch_test_{secrets.token_hex(12)}",
+        brand=brand,
+        last4=digits[-4:],
+        amount_cents=amount_cents,
+    )
+
+
+def void(charge: Charge) -> None:
+    """Cancel an approved charge whose order then failed, so the buyer isn't
+    charged for nothing. A real processor would release the authorization."""
+    PAYMENTS.labels("voided").inc()
 
 
 # US states, DC and the territories the US Postal Service delivers to.

@@ -19,12 +19,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
+import app.payments as payments
+import app.routes.orders as orders_routes
 from app.config import Settings
 from app.flags import reset_to_defaults
 from app.main import create_app
 from app.payments import _luhn_ok
 from app.seed import ADMIN_KEY, user_key
 from tests.api.test_flags import seat_and_merch, set_flag
+from tests.api.test_shop import new_promo
 
 ADMIN = {"X-API-Key": ADMIN_KEY}
 # Buyers of these tests' own: each test runs in its own app, with its own limits,
@@ -394,3 +397,97 @@ def test_addresses_in_any_script_are_taken(shop: TestClient, user: str, line1: s
                    shipping_address={**HOME, "line1": line1})  # fmt: skip
     assert response.status_code == 201, response.text
     assert response.json()["shipping_address"]["line1"] == line1
+
+
+# ------------------------------------------- payment timing, voids and $0 orders
+
+
+def payments_metric(api: TestClient, outcome: str) -> float:
+    for row in api.get("/metrics").text.splitlines():
+        if row.startswith(f'payments_total{{outcome="{outcome}"}} '):
+            return float(row.split()[1])
+    return 0.0
+
+
+def test_an_order_that_fails_after_the_charge_is_voided(
+    shop: TestClient, user: str, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seat, _ = seat_and_merch(shop)
+    before_orders, before_voids = order_count(engine), payments_metric(shop, "voided")
+
+    def broken_reference() -> str:
+        raise RuntimeError("database went away after the card was charged")
+
+    monkeypatch.setattr(orders_routes, "new_reference", broken_reference)
+    with TestClient(shop.app, raise_server_exceptions=False) as api:
+        response = buy(api, user, seat_ids=[seat], payment=VISA)
+    assert response.status_code == 500
+    assert order_count(engine) == before_orders
+    assert payments_metric(shop, "voided") == before_voids + 1
+
+
+def test_a_free_order_charges_nothing(shop: TestClient, user: str) -> None:
+    seat, _ = seat_and_merch(shop)
+    approved_before = payments_metric(shop, "approved")
+    code = new_promo(shop, percent_off=100)  # type: ignore[arg-type]
+    response = buy(shop, user, seat_ids=[seat], promo_code=code, payment=VISA)
+    assert response.status_code == 201, response.text
+    order = response.json()
+    assert order["total_cents"] == 0
+    assert order["payment"] is None  # processors refuse $0 charges: none was made
+    assert payments_metric(shop, "approved") == approved_before
+
+
+def test_a_price_that_changes_while_paying_is_refused_and_voided(
+    shop: TestClient, user: str, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, merch = seat_and_merch(shop)
+    real_charge = payments.charge
+
+    def charge_while_an_admin_reprices(*args: Any, **kwargs: Any) -> Any:
+        with engine.begin() as conn:
+            # Fails instead of waiting if the order holds the product's lock
+            # while paying, which is the behavior this test rules out.
+            conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+            reprice = text("UPDATE products SET price_cents = 9999 WHERE id = :id")
+            conn.execute(reprice, {"id": merch})
+        return real_charge(*args, **kwargs)
+
+    monkeypatch.setattr(payments, "charge", charge_while_an_admin_reprices)
+    voids = payments_metric(shop, "voided")
+    response = buy(shop, user, products=[{"product_id": merch, "quantity": 1}], payment=VISA,
+                   shipping_address=HOME)  # fmt: skip
+    assert response.status_code == 409
+    assert "price changed" in response.json()["detail"]
+    assert payments_metric(shop, "voided") == voids + 1
+
+
+def test_buyers_of_one_product_do_not_wait_for_each_others_payments(
+    settings: Settings, users: Any
+) -> None:
+    """The payment used to happen with the product's row locked, so buyers of the
+    same product paid one at a time: with a 200 ms payment, 8 orders took 1.6 s
+    or more. Now the lock is taken after paying."""
+    slow = settings.with_overrides(payment_delay_ms=200)
+    with TestClient(create_app(slow)) as api:
+        merch = api.post(
+            "/admin/products",
+            headers=ADMIN,
+            json={"name": "Popular poster", "category": "merch", "price_cents": 1000},
+        ).json()["id"]
+        keys = [users.key() for _ in range(8)]
+        import time
+
+        started = time.monotonic()
+        with ThreadPoolExecutor(8) as pool:
+            statuses = list(
+                pool.map(
+                    lambda key: (
+                        buy(api, key, products=[{"product_id": merch, "quantity": 1}]).status_code
+                    ),
+                    keys,
+                )
+            )
+        elapsed = time.monotonic() - started
+    assert statuses == [201] * 8
+    assert elapsed < 1.0, f"8 orders took {elapsed:.2f}s: payments are waiting on each other"

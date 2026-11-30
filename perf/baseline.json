@@ -66,6 +66,12 @@
       "queries_max": 5.0,
       "requests": 87.5
     },
+    "POST /chat": {
+      "p50_ms": 110.4,
+      "p95_ms": 181.8,
+      "queries_max": 5.0,
+      "requests": 61.0
+    },
     "POST /orders": {
       "p50_ms": 80.94,
       "p95_ms": 145.2,
@@ -75,7 +81,7 @@
     "POST /orders (shop)": {
       "p50_ms": 75.91,
       "p95_ms": 186.26,
-      "queries_max": 7.0,
+      "queries_max": 9.0,
       "requests": 342.0
     },
     "POST /orders/{id}/cancel": {

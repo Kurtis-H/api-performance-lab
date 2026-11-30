@@ -85,8 +85,6 @@ ARTICLES: tuple[Article, ...] = (
     ),
 )
 
-BY_ID = {a.id: a for a in ARTICLES}
-
 _WORD = re.compile(r"[a-z]+")
 
 

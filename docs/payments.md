@@ -102,3 +102,17 @@ With it off, orders work as they always have. Sending a card is then refused wit
 | Contract | The web and mobile apps' card orders, verified against this API with the "card checkout is on" provider state | `tests/api/test_consumer_contracts.py` |
 | Postman | Checkout end to end through the collection | `postman/`, folder "Card checkout" |
 | Load | Card orders at 20 a second with one buyer card testing at the same time: the budget holds, and the tester gets 5 cards checked and nothing more | `perf/k6/checkout.js` |
+
+## Paying outside the locks
+
+An order locks its seats, then its products' stock rows and its promo code, and writes everything in one transaction. The first version took the payment with all of those locked. The payment is the slowest step (50 ms in CI, often far more with a real processor), so buyers of the same product waited in line behind each other's payments: k6 with 20 buyers on one poster got at most **17 orders a second, p95 1.85 s**.
+
+Now products and the promo code are priced from plain reads, the payment is taken, and only then are their rows locked, checked again and written. Seats stay locked through the payment: they're unique, so the only buyer kept waiting is one who would lose that seat anyway, and they aren't charged. It costs two queries per shop order (the shop budget went from 7 to 9).
+
+Three things keep it correct:
+
+* **A price that moved is refused.** If the locked total differs from what was charged (an admin changed a price, or the promo code was used up), the order fails with 409 and the charge is voided.
+* **Every failure after a charge voids it.** Any error between the payment and the commit voids the charge (`payments_total{outcome="voided"}`), so no one pays for an order that doesn't exist.
+* **Nothing is charged for $0.** An order made free by a 100% promo code skips the processor, which would refuse a $0 charge; the order records no card.
+
+The planted `oversell` and `promo_race` problems skip the second lock, so the payment sits between their check and their write, the window their race tests need.

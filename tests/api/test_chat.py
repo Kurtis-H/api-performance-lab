@@ -116,3 +116,33 @@ def test_an_unreachable_model_is_503(settings: Settings, user: str) -> None:
         response = ask(api, user, "How long is a hold?")
     assert response.status_code == 503
     assert "127.0.0.1" not in response.text
+
+
+def test_a_slow_model_cant_take_every_thread(
+    settings: Settings, users, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local model can take seconds a reply. Past the cap, chats are turned away
+    fast (503) instead of holding the API's threads until it stalls."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.chat import RulesModel
+
+    real_reply = RulesModel.reply
+
+    def slow_reply(self, ctx, message):  # type: ignore[no-untyped-def]
+        time.sleep(1.0)
+        return real_reply(self, ctx, message)
+
+    monkeypatch.setattr(RulesModel, "reply", slow_reply)
+    capped = settings.with_overrides(chat_concurrency=2, chat_wait_seconds=0.1)
+    keys = [users.key() for _ in range(6)]
+    with TestClient(create_app(capped)) as api:
+        started = time.monotonic()
+        with ThreadPoolExecutor(6) as pool:
+            statuses = list(
+                pool.map(lambda key: ask(api, key, "How long is a hold?").status_code, keys)
+            )
+        elapsed = time.monotonic() - started
+    assert sorted(statuses) == [200, 200, 503, 503, 503, 503]
+    assert elapsed < 2.0

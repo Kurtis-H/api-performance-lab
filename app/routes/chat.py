@@ -1,5 +1,6 @@
 """POST /chat: the support chatbot, for signed-in buyers (see app/chat.py)."""
 
+import threading
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -22,6 +23,7 @@ from app.ratelimit import RateLimiter
 from app.schemas import ChatIn, ChatOut, ChatSource, OrderOut, Problem
 
 CHAT_MESSAGES = Counter("chat_messages_total", "Chat messages answered", ["model"])
+CHAT_BUSY = Counter("chat_busy_total", "Chats turned away because the assistant was at capacity")
 # The buyer's latest orders the model is shown: enough for "my last order",
 # little enough that the prompt stays small.
 RECENT_ORDERS = 5
@@ -52,6 +54,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
     settings = c.settings
     model = chat.make_model(settings.chat_model, settings.ollama_url)
     limiter = RateLimiter(settings.chat_messages_per_minute)
+    answering = threading.BoundedSemaphore(max(1, settings.chat_concurrency))
 
     responses: dict[int | str, dict[str, Any]] = {
         **AUTH_RESPONSES,
@@ -90,12 +93,21 @@ def add_routes(app: FastAPI, c: Context) -> None:
             articles=articles,
         )
         session.close()  # the model may be slow: don't hold a connection meanwhile
+        if not answering.acquire(timeout=settings.chat_wait_seconds):
+            CHAT_BUSY.inc()
+            raise HTTPException(
+                503,
+                "The assistant is busy right now. Please try again in a moment.",
+                headers={"Retry-After": "5"},
+            )
         try:
             result = chat.answer(model, ctx, body.message)
         except chat.ChatUnavailable as error:
             raise HTTPException(
                 503, "The assistant can't be reached right now. Please try again."
             ) from error
+        finally:
+            answering.release()
         CHAT_MESSAGES.labels(model.name).inc()
         return ChatOut(
             reply=result.text,

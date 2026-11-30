@@ -163,7 +163,7 @@ class HostileModel:
 class OllamaModel:
     """A local model through Ollama (free, on your own GPU)."""
 
-    def __init__(self, model: str, base_url: str, timeout: float = 60) -> None:
+    def __init__(self, model: str, base_url: str, timeout: float = 30) -> None:
         self.name = f"ollama:{model}"
         self.model = model
         self.base_url = base_url.rstrip("/")

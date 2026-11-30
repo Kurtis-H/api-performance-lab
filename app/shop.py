@@ -61,7 +61,9 @@ def load_products(session: Session, wanted: list[ProductLineIn], *, lock: bool) 
         raise HTTPException(409, "The same product is listed twice")
     query = select(Product).where(Product.id.in_(ids)).order_by(Product.id)
     if lock:
-        query = query.with_for_update()
+        # Refresh rows read earlier in this transaction: the locked values
+        # are the ones to check.
+        query = query.with_for_update().execution_options(populate_existing=True)
     found = {product.id: product for product in session.scalars(query)}
     if len(found) != len(ids):
         raise HTTPException(404, "One or more products do not exist")
@@ -116,7 +118,9 @@ def find_promo(session: Session, code: str | None, *, lock: bool) -> PromoCode |
         return None
     query = select(PromoCode).where(PromoCode.code == code.upper())
     if lock:
-        query = query.with_for_update()
+        # Refresh rows read earlier in this transaction: the locked values
+        # are the ones to check.
+        query = query.with_for_update().execution_options(populate_existing=True)
     promo = session.scalar(query)
     if promo is None:
         raise HTTPException(409, "That promo code isn't valid")

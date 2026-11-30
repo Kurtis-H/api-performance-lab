@@ -26,7 +26,7 @@ OUT = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 
 def trace_of_events_page() -> str:
     """Load a page of events and return the request's trace id."""
-    with urllib.request.urlopen(f"{API}/events?limit=20") as response:  # noqa: S310 - local stack
+    with urllib.request.urlopen(f"{API}/events?limit=20", timeout=10) as response:  # noqa: S310
         trace_id = response.headers["X-Trace-Id"]
     if not trace_id:
         raise SystemExit("No X-Trace-Id: is tracing on (OTEL_EXPORTER_OTLP_ENDPOINT)?")

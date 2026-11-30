@@ -135,6 +135,12 @@ class Settings:
     chat_model: str = "rules"
     ollama_url: str = "http://localhost:11434"
     chat_messages_per_minute: int = 20
+    # Chats answered at once. The API answers on a pool of 40 threads, and a
+    # local model can take many seconds a reply, so without a cap a few dozen
+    # chats would hold every thread and stall the whole API. Over the cap, a
+    # chat waits up to chat_wait_seconds, then gets a 503.
+    chat_concurrency: int = 4
+    chat_wait_seconds: float = 2.0
 
     def has(self, bug: str) -> bool:
         if bug not in KNOWN_BUGS:
@@ -183,4 +189,6 @@ class Settings:
             chat_model=os.environ.get("CHAT_MODEL", "rules") or "rules",
             ollama_url=os.environ.get("OLLAMA_URL", "http://localhost:11434"),
             chat_messages_per_minute=_int_env("CHAT_MESSAGES_PER_MINUTE", 20),
+            chat_concurrency=_int_env("CHAT_CONCURRENCY", 4),
+            chat_wait_seconds=_float_env("CHAT_WAIT_SECONDS", 2.0),
         )
