@@ -2,13 +2,14 @@
 //
 // The mix is roughly what a ticketing site sees, and covers every endpoint a
 // buyer or support agent uses:
-//   50% browse (flags, event list, one event, its seats and add-ons)
+//   48% browse (flags, event list, one event, its seats and add-ons)
 //   20% look at stats for a handful of popular events
 //   10% buy a seat (a 409 for a just-sold seat is a normal outcome)
 //    7% hold seats, check the hold, then release it
 //    8% shop: merch, a quote with a promo code, then an order with a product
 //    3% buy a seat and cancel it, then list their orders
 //    2% support looks up an order by its reference (each lookup is audited)
+//    2% ask the support chatbot a question
 
 import http from "k6/http";
 import { check, group, sleep } from "k6";
@@ -38,6 +39,7 @@ export const ENDPOINTS = [
   "POST /orders/{id}/cancel",
   "GET /orders",
   "GET /support/orders/{reference}",
+  "POST /chat",
 ];
 
 export const dbQueries = new Trend("db_queries", false);
@@ -208,10 +210,26 @@ function buy() {
   });
 }
 
+const QUESTIONS = [
+  "How long can I hold seats?",
+  "How do I get a refund?",
+  "What's in my last order?",
+  "Is the promo code case sensitive?",
+];
+
+function askChat() {
+  group("chat", () => {
+    const message = QUESTIONS[randomInt(QUESTIONS.length) - 1];
+    const res = send("POST", "/chat", "POST /chat", { message }, apiKey());
+    check(res, { "chat is 200": (r) => r.status === 200 });
+  });
+}
+
 // think=false skips the pause between journeys (used for warm-up).
 export function userJourney(think = true) {
   const roll = Math.random();
-  if (roll < 0.5) browse();
+  if (roll < 0.48) browse();
+  else if (roll < 0.5) askChat();
   else if (roll < 0.7) stats();
   else if (roll < 0.8) buy();
   else if (roll < 0.87) hold();
@@ -249,10 +267,13 @@ const BUDGETS = {
   "DELETE /events/{id}/hold": { p95: 200, queries: 3 },
   "GET /products": { p95: 200, queries: 1 },
   "POST /quote": { p95: 300, queries: 3 },
-  "POST /orders (shop)": { p95: 500, queries: 7 },
+  // 2 more than before card checkout moved the payment out of the locks: the
+  // product and promo rows are locked again after paying (see orders.py).
+  "POST /orders (shop)": { p95: 500, queries: 9 },
   "POST /orders/{id}/cancel": { p95: 500, queries: 8 },
   "GET /orders": { p95: 300, queries: 4 },
   "GET /support/orders/{reference}": { p95: 300, queries: 5 },
+  "POST /chat": { p95: 300, queries: 5 },
 };
 
 // latencyScale loosens the latency budget for scenarios that push past normal

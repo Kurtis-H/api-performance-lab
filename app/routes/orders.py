@@ -116,11 +116,19 @@ def add_routes(app: FastAPI, c: Context) -> None:
         address = _address(body.shipping_address) if body.shipping_address else None
         return Checkout(card=card, address=address)
 
-    def _charge(checkout: Checkout, user: AuthUser, amount_cents: int) -> payments.Charge | None:
+    def _pay(checkout: Checkout, user: AuthUser, amount_cents: int) -> payments.Charge | None:
+        """Take the payment. Returns the charge, or None when there's nothing to
+        charge: no card checkout (the stand-in delay runs instead) or a $0 order
+        (a 100% promo code), which processors refuse to charge."""
         if checkout.card is None:
             _charge_payment(settings)  # the stand-in for orders without card checkout
             return None
-        return payments.charge(checkout.card, amount_cents, settings.payment_delay_ms)
+        if amount_cents > 0:
+            charge = payments.charge(checkout.card, amount_cents, settings.payment_delay_ms)
+        else:
+            charge = None
+        _give_back(user)  # approved, or nothing to charge: the attempt doesn't count
+        return charge
 
     def _promo_allowed(user: AuthUser, code: str | None) -> None:
         """Refuse every promo code for a while once a buyer has had too many
@@ -197,6 +205,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         # A card attempt holds one of the buyer's tokens until it's settled:
         # given back unless the card is refused (see _cards_allowed).
         owed = checkout.card is not None
+        charge: payments.Charge | None = None
         try:
             seats: list[Seat] = []
             # When each event starts, for the order's cancellation deadline. It
@@ -229,20 +238,39 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 _check_holds(session, user, seat_ids)
                 _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
 
-            # The shop costs no queries for an order of seats alone.
-            # Problem oversell / promo_race: read without locking (the switches
-            # exist to prove the race tests catch it).
-            lines = shop.load_products(session, body.products, lock=not settings.has("oversell"))
+            # The shop costs no queries for an order of seats alone. Products and
+            # the promo code are priced from plain reads and paid for before
+            # their rows are locked: the payment is slow, and holding stock and
+            # promo locks through it made buyers of the same product wait in
+            # line, one payment at a time (k6: at most 17 orders a second for
+            # one product, p95 1.85 s). Seats stay locked through it: they're
+            # unique, so the only buyer kept waiting is one who'd lose the seat
+            # anyway, and they aren't charged.
+            seats_cents = sum(seat.price_cents for seat in seats)
+            lines = shop.load_products(session, body.products, lock=False)
             shop.check_add_ons(session, user.id, lines, {seat.event_id for seat in seats})
-            promo = _find_promo(session, user, body.promo_code, lock=not settings.has("promo_race"))
-            priced = shop.price(sum(seat.price_cents for seat in seats), lines, promo)
+            promo = _find_promo(session, user, body.promo_code, lock=False)
+            priced = shop.price(seats_cents, lines, promo)
             if checkout.card is not None:
                 _check_shipping(checkout, lines)
 
-            charge = _charge(checkout, user, priced.total_cents)
-            if charge is not None:
-                _give_back(user)  # approved: the attempt doesn't count against the buyer
-                owed = False
+            charge = _pay(checkout, user, priced.total_cents)
+            owed = False  # settled: approved or nothing to charge (a decline raised)
+
+            # Now lock the stock and the code, briefly, and check them again.
+            # Problem oversell / promo_race: skip the lock, so the payment sits
+            # between the check and the write (the switches exist to prove the
+            # race tests catch it).
+            if lines and not settings.has("oversell"):
+                lines = shop.load_products(session, body.products, lock=True)
+            if promo is not None and not settings.has("promo_race"):
+                promo = _find_promo(session, user, body.promo_code, lock=True)
+            if shop.price(seats_cents, lines, promo).total_cents != priced.total_cents:
+                raise HTTPException(
+                    409,
+                    "The price changed while you were paying. You weren't charged: "
+                    "check your basket and try again.",
+                )
             if seat_ids and settings.has("race"):
                 session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
             else:
@@ -323,10 +351,14 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 ),
             )
         except HTTPException as failed:
+            if charge is not None:
+                payments.void(charge)  # the order failed after the card was charged
             if owed and failed.status_code != 402:  # only a decline counts here
                 _give_back(user)
             raise
         except Exception:
+            if charge is not None:
+                payments.void(charge)
             if owed:
                 _give_back(user)
             raise
