@@ -195,6 +195,10 @@ A buyer can hold up to 10 seats for 10 minutes (`HOLD_SECONDS`), so no one else 
 
 **Checking holds can't be folded into the seat lock.** It's tempting to join the holds into the `SELECT ... FOR UPDATE` that locks the seats and save the query. But under READ COMMITTED, a query that waited for a lock re-checks only the locked rows, so it misses a hold another buyer committed meanwhile. I tried it: with the join, 3 to 5 of 20 buyers holding one seat at the same instant all "won", and `test_twenty_buyers_hold_one_seat_at_once_exactly_one_gets_it` failed. The check now runs as its own statement after the lock, and a second race test pits a hold against an order 10 times.
 
+## Model-based testing
+
+Hypothesis plays two buyers through random sequences of holds, releases, orders and cancels, and after every step checks the API against a simple model: no seat sold twice, sold seats match live orders, stock never negative, totals and refunds add up. To prove it can fail, a second test plants four logic bugs in the running API, one at a time, and the model catches all four. A failure shrinks to its shortest steps to reproduce, such as "buyer 0 holds seat 1, then buyer 1 buys it". See [docs/model-based-testing.md](docs/model-based-testing.md).
+
 ## Shop and promo codes
 
 Besides seats, the API sells add-ons for an event (parking, drink vouchers, a program) and merch (a T-shirt, a poster, a tote bag), with optional limited stock and a per-order maximum. One order can have seats, products or both, and one promo code.
