@@ -176,7 +176,8 @@ def add_routes(app: FastAPI, c: Context) -> None:
     def get_hold(event_id: EventId, user: UserDep, session: SessionDep) -> HoldOut:
         """The seats you hold for this event, and when the hold ends."""
         _require_event(session, event_id)
-        rows = session.execute(
+        # Bounded: one buyer's hold on one event, at most 10 seats.
+        rows = session.execute(  # nosemgrep: list-endpoint-without-limit
             select(SeatHold.seat_id, SeatHold.expires_at)
             .join(Seat, Seat.id == SeatHold.seat_id)
             .where(

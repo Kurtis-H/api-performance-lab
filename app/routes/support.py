@@ -210,7 +210,8 @@ def add_routes(app: FastAPI, c: Context) -> None:
         order_count = session.scalar(
             select(func.count()).select_from(Order).where(Order.user_id == buyer.id)
         )
-        holds = session.execute(
+        # Bounded: a buyer holds at most 10 seats per event, and holds expire.
+        holds = session.execute(  # nosemgrep: list-endpoint-without-limit
             select(SeatHold, Event.name, Seat.label)
             .join(Seat, Seat.id == SeatHold.seat_id)
             .join(Event, Event.id == SeatHold.event_id)

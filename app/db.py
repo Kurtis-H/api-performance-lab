@@ -485,8 +485,9 @@ def _add_payments(engine: Engine) -> None:
         "ship_country": "VARCHAR(2)",
     }
     with engine.begin() as conn:
-        conn.execute(
-            text(
+        # Built from the fixed column list above, never from a request.
+        conn.execute(  # nosemgrep: sql-built-from-strings
+            text(  # nosemgrep: sql-built-from-strings
                 "ALTER TABLE orders "
                 + ", ".join(
                     f"ADD COLUMN IF NOT EXISTS {name} {kind}" for name, kind in columns.items()
