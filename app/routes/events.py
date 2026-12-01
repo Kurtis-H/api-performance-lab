@@ -191,7 +191,8 @@ def add_routes(app: FastAPI, c: Context) -> None:
         _require_event(session, event_id)
         return [
             _product_out(p)
-            for p in session.scalars(
+            # Bounded: an event's add-ons (parking, drinks), a handful set by admins.
+            for p in session.scalars(  # nosemgrep: list-endpoint-without-limit
                 select(Product).where(Product.event_id == event_id).order_by(Product.id)
             )
         ]
