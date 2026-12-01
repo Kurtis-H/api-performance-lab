@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.api.conftest import AUDIT_ADMIN_KEY, CANCEL_ADMIN_KEY, SUPPORT_KEYS
+from tests.api.conftest import AUDIT_ADMIN_KEY, CANCEL_ADMIN_KEY, SUPPORT_KEYS, merch_item
 
 ADMIN = {"X-API-Key": CANCEL_ADMIN_KEY}
 SUPPORT = {"X-API-Key": SUPPORT_KEYS[0]}
@@ -63,7 +63,7 @@ def cancel(client: httpx.Client, key: str, order_id: int) -> httpx.Response:
 
 
 def stock(client: httpx.Client, product_id: int) -> int | None:
-    return next(p["stock_left"] for p in client.get("/products").json() if p["id"] == product_id)
+    return merch_item(client, product_id)["stock_left"]
 
 
 def test_a_cancelled_order_is_refunded_and_its_seats_go_back_on_sale(

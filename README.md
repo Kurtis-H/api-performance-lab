@@ -202,13 +202,14 @@ Besides seats, the API sells add-ons for an event (parking, drink vouchers, a pr
 | Request | What it does |
 |---|---|
 | `GET /events/{id}/products` | An event's add-ons, with how many are left |
-| `GET /products` | Merch |
+| `GET /products` | Merch, 50 at a time (`?limit=` up to 100). A `Link: <...>; rel="next"` header points to the next page; both apps follow it |
 | `POST /quote` | What a basket costs with a promo code applied, without buying it |
 | `POST /orders` `{"seat_ids": [...], "products": [{"product_id": 7, "quantity": 2}], "promo_code": "WELCOME10"}` | Buy it. The order shows seats, products, the discount and the code |
 | `POST /admin/products`, `POST /admin/promo-codes` | Add products and codes (admins only) |
 
 The rules, each with a test:
 
+* **Merch is paged by id, not offset.** The list keeps its old shape, so older clients still work, and the `Link` header gives the next page. Paging by id means merch added mid-way through is never skipped or repeated, and the server reads one row ahead, so there's no empty last page. The contract fuzzer found that a cursor past the 32-bit id column caused a 500 error, so it's now bounded.
 * **Prices come from the server.** An order that sends its own `price_cents` is refused (422), along with zero or negative quantities.
 * **Add-ons need a ticket.** Parking for an event needs a seat at that event, in the same order or one you've already bought.
 * **Stock can't be oversold.** Product rows are locked before stock is checked, and 30 buyers racing for the last shirt get exactly one shirt.

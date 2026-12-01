@@ -10,7 +10,7 @@ import httpx
 import pytest
 from sqlalchemy import Engine, text
 
-from tests.api.conftest import AUDIT_ADMIN_KEY, SUPPORT_KEYS
+from tests.api.conftest import AUDIT_ADMIN_KEY, SUPPORT_KEYS, all_merch
 
 NewEvent = Callable[..., tuple[int, list[int]]]
 
@@ -34,7 +34,7 @@ def buyer_id(client: httpx.Client, key: str) -> int:
 
 
 def merch_id(client: httpx.Client) -> int:
-    unlimited = [p for p in client.get("/products").json() if p["stock_left"] is None]
+    unlimited = [p for p in all_merch(client, limit=100)[0] if p["stock_left"] is None]
     return int(unlimited[0]["id"])
 
 
