@@ -191,3 +191,26 @@ def metric(client: httpx.Client, name: str) -> float:
         if line.startswith(name + " "):
             return float(line.split()[1])
     raise KeyError(name)
+
+
+def all_merch(client: httpx.Client, limit: int = 2) -> tuple[list[dict], int]:
+    """Every merch item, following the Link header page by page, and how many pages it took."""
+    items: list[dict] = []
+    params: dict[str, int] = {"limit": limit}
+    for pages in range(1, 1000):
+        page = client.get("/products", params=params)
+        assert page.status_code == 200, page.text
+        items += page.json()
+        link = page.headers.get("link")
+        if not link:
+            return items, pages
+        next_url = httpx.URL(link.split(";")[0].strip("<>"))
+        assert next_url.path == "/products" and 'rel="next"' in link
+        params = {k: int(v) for k, v in next_url.params.items()}
+    raise AssertionError("never reached the last page")
+
+
+def merch_item(client: httpx.Client, product_id: int) -> dict:
+    """One merch item as GET /products lists it, wherever it falls in the pages."""
+    items, _ = all_merch(client, limit=100)
+    return next(p for p in items if p["id"] == product_id)

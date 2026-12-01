@@ -70,6 +70,7 @@ def test_debug_buffer_stays_bounded(client: httpx.Client, settings) -> None:
 def test_list_endpoints_cap_page_size(client: httpx.Client) -> None:
     assert client.get("/events", params={"limit": 100_000}).status_code == 422
     assert client.get("/events/1/seats", params={"limit": 100_000}).status_code == 422
+    assert client.get("/products", params={"limit": 100_000}).status_code == 422
 
     default_page = client.get("/events").json()
     assert default_page["limit"] == 20

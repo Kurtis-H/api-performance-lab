@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from app.seed import user_key
-from tests.api.conftest import SHOP_ADMIN_KEYS
+from tests.api.conftest import SHOP_ADMIN_KEYS, all_merch, merch_item
 
 NewEvent = Callable[..., tuple[int, list[int]]]
 _admins = itertools.cycle(SHOP_ADMIN_KEYS)
@@ -80,10 +80,38 @@ def test_every_event_has_add_ons_and_there_is_merch(client: httpx.Client, new_ev
         "stock_left": 40,
         "max_per_order": 2,
     }
-    merch = client.get("/products").json()
+    merch, _ = all_merch(client, limit=100)
     assert {p["name"] for p in merch} >= {"Tour T-shirt", "Poster", "Tote bag"}
     assert all(p["event_id"] is None for p in merch)
     assert client.get("/events/999999/products").status_code == 404
+
+
+def test_merch_is_paged_by_id_and_nothing_is_skipped(client: httpx.Client) -> None:
+    everything, _ = all_merch(client, limit=100)
+    paged, pages = all_merch(client, limit=2)
+    # Same items, same order, no repeats.
+    assert [p["id"] for p in paged] == [p["id"] for p in everything]
+    # No empty page at the end: the server looks one row ahead.
+    assert pages == max(1, -(-len(everything) // 2))
+    assert all(p["event_id"] is None for p in paged)
+
+
+def test_merch_added_mid_paging_is_not_skipped(client: httpx.Client) -> None:
+    first = client.get("/products", params={"limit": 1})
+    assert 'rel="next"' in first.headers["link"]
+    added = new_product(client, name="Late poster", price_cents=900)
+    rest, _ = all_merch(client, limit=100)
+    after_first = [p for p in rest if p["id"] > first.json()[0]["id"]]
+    assert added["id"] in [p["id"] for p in after_first]
+
+
+def test_the_last_page_has_no_next_link_and_limits_are_checked(client: httpx.Client) -> None:
+    everything, _ = all_merch(client, limit=100)
+    last = client.get("/products", params={"limit": 100, "after": everything[-1]["id"]})
+    assert last.json() == [] and "link" not in last.headers
+    assert client.get("/products", params={"limit": 0}).status_code == 422
+    assert client.get("/products", params={"after": -1}).status_code == 422
+    assert client.get("/products", params={"after": 2**31}).status_code == 422  # past the id column
 
 
 # ------------------------------------------------------------------- buying
@@ -144,9 +172,7 @@ def test_stock_runs_down_and_runs_out(client: httpx.Client, users) -> None:
     shirt = new_product(client, name="Last shirts", stock=3, max_per_order=4)
     first = users.key()
     assert order(client, first, products=[line(shirt, 2)]).status_code == 201
-    assert (
-        next(p for p in client.get("/products").json() if p["id"] == shirt["id"])["stock_left"] == 1
-    )
+    assert merch_item(client, shirt["id"])["stock_left"] == 1
 
     too_many = order(client, users.key(), products=[line(shirt, 2)])
     assert too_many.status_code == 409
@@ -165,9 +191,7 @@ def test_a_failed_order_takes_nothing(client: httpx.Client, users, new_event: Ne
 
     failed = order(client, buyer, seat_ids=seats, products=[line(shirt, 2)])
     assert failed.status_code == 409
-    assert (
-        next(p for p in client.get("/products").json() if p["id"] == shirt["id"])["stock_left"] == 5
-    )
+    assert merch_item(client, shirt["id"])["stock_left"] == 5
 
 
 @pytest.mark.parametrize(
@@ -324,9 +348,7 @@ def test_thirty_buyers_one_shirt_left_exactly_one_gets_it(
 
     assert statuses.count(201) == 1, statuses
     assert statuses.count(409) == len(keys) - 1
-    assert (
-        next(p for p in client.get("/products").json() if p["id"] == shirt["id"])["stock_left"] == 0
-    )
+    assert merch_item(client, shirt["id"])["stock_left"] == 0
 
 
 @pytest.mark.catches_promo_race
