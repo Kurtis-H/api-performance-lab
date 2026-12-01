@@ -48,6 +48,90 @@ jobs:
       - name: Dependency audit
         run: pip-audit --skip-editable
 
+  # Test impact analysis (scripts/impact.py, docs/test-impact.md). On main: record
+  # which tests run which lines of app code. On a pull request: run first only the
+  # tests its diff can affect, for a fast answer. The full suite above still runs
+  # and still decides.
+  impact-map:
+    name: Test impact map (main)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: booking
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Every test, with coverage per test
+        run: pytest -q --cov=app --cov-context=test --junitxml=junit.xml
+      - run: python scripts/impact.py map --coverage .coverage --junit junit.xml --out impact-map.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: impact-map
+          path: impact-map.json
+          retention-days: 30
+
+  impacted:
+    name: Impacted tests first (pull request)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to find main's latest impact map
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: booking
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the map's commit, to diff against
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - name: Main's latest impact map
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --workflow ci.yml --branch main --event push --status success \
+            --limit 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$run" ] && gh run download "$run" --name impact-map; then
+            echo "MAP=1" >> "$GITHUB_ENV"
+          else
+            echo "No impact map on main yet: the full suite covers this pull request." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Run only the impacted tests
+        if: env.MAP == '1'
+        run: |
+          python scripts/impact.py select --map impact-map.json 2> selection.txt
+          python scripts/impact.py select --map impact-map.json --pytest-args > tests.txt
+          { echo "### Impacted tests"; echo; echo '```'; cat selection.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat selection.txt
+          if [ -s tests.txt ]; then
+            xargs -a tests.txt -d '\n' pytest -q
+          else
+            echo "No tests can be affected by this change."
+          fi
+
   prove:
     name: Every problem is real and caught
     runs-on: ubuntu-latest

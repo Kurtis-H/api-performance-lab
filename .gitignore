@@ -10,3 +10,6 @@ results/
 api*.log
 api.pid
 consumers/
+impact-map.json
+impact-eval.json
+junit.xml
