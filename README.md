@@ -132,6 +132,7 @@ Every push and pull request runs:
 
 * **test (3.11 / 3.12 / 3.13):** ruff, mypy, all pytest suites with 80% coverage required, pip-audit
 * **Every problem is real and caught:** `prove_problems.py`
+* **Test impact:** on main, builds the map of which tests run which lines; on pull requests, runs first only the tests the diff can affect
 * **Consumer contracts (Pact):** checks out the apps' `pacts/`, replays every interaction against the real API, then runs `scripts/prove_contracts.py` once per app: three breaking changes (a renamed field, 400 instead of 409, 403 instead of 404) must fail both contracts, a change to a field no app uses must fail neither, and dropping seat labels from orders must fail booking-web's contract but not booking-mobile's (the mobile app copes without them)
 * **Postman collection (Newman)**
 * **Load tests and regression gate:** seeds 1,000,000 seats, runs smoke, load, race, flash-crowd, sign-in-under-attack and card-checkout-under-card-testing scenarios, posts the gate table to the job summary, then **switches the missing index on and checks the gate fails**
@@ -155,11 +156,13 @@ app/            FastAPI app, models, cache, rate limiters, key hashing, seed dat
 tests/api/      live-server tests: functional, security, pentest fixes, concurrency, failure
                 handling, OpenAPI contract, consumer contracts (Pact), problems, email,
                 tracing, feature flags, card checkout
-tests/unit/     config, cache, rate limiter, regression gate, flag rollout buckets, card rules
+tests/unit/     config, cache, rate limiter, regression gate, flag rollout buckets, card rules,
+                test impact selection
 perf/k6/        k6 scenarios and the shared traffic mix
 perf/compare.py the regression gate; perf/baseline.json is its baseline
 scripts/        prove_problems.py and prove_contracts.py (each check must fail when it should),
-                serve.sh for running the API locally, screenshots.py for the pictures above
+                serve.sh for running the API locally, screenshots.py for the pictures above,
+                impact.py and impact_eval.py for test impact analysis
 postman/        Newman collection and environment
 monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
 docs/           one write-up per problem, plus findings.md, testing-login.md and payments.md
@@ -198,6 +201,10 @@ A buyer can hold up to 10 seats for 10 minutes (`HOLD_SECONDS`), so no one else 
 ## Model-based testing
 
 Hypothesis plays two buyers through random sequences of holds, releases, orders and cancels, and after every step checks the API against a simple model: no seat sold twice, sold seats match live orders, stock never negative, totals and refunds add up. To prove it can fail, a second test plants four logic bugs in the running API, one at a time, and the model catches all four. A failure shrinks to its shortest steps to reproduce, such as "buyer 0 holds seat 1, then buyer 1 buys it". See [docs/model-based-testing.md](docs/model-based-testing.md).
+
+## Test impact analysis
+
+`scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three bugs the full suite misses. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
 
 ## Shop and promo codes
 
