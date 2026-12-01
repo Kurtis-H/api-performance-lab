@@ -27,8 +27,10 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 CODE = ("app/",)
@@ -176,7 +178,12 @@ class Selection:
         return sum(durations.get(t, 0.0) for t in self.tests)
 
 
-def select(impact: dict, diff: str, base_source=None, new_source=None) -> Selection:
+def select(
+    impact: dict[str, Any],
+    diff: str,
+    base_source: Callable[[str], str] | None = None,
+    new_source: Callable[[str], str] | None = None,
+) -> Selection:
     """Pick the tests for `diff`.
 
     base_source(path) and new_source(path) return a file before and after the change

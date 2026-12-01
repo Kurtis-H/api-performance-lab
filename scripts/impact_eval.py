@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from impact import ROOT, git, select  # noqa: E402
@@ -35,7 +36,7 @@ def candidates(path: str, ran: dict[str, list[int]]) -> list[tuple[int, str, str
     out = []
     for node in ast.walk(ast.parse(source)):
         line = getattr(node, "lineno", None)
-        if line is None or str(line) not in ran or node.lineno != getattr(node, "end_lineno", line):
+        if line is None or str(line) not in ran or line != getattr(node, "end_lineno", line):
             continue
         text = lines[line - 1]
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in FLIPS:
@@ -86,7 +87,7 @@ def main() -> int:
 
     pool = [(f, *c) for f, ran in impact["lines"].items() for c in candidates(f, ran)]
     random.Random(args.seed).shuffle(pool)
-    results = []
+    results: list[dict[str, Any]] = []
     for path, line, old, new in pool:
         if len(results) >= args.mutants:
             break
