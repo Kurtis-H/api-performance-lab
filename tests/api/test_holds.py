@@ -9,8 +9,11 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
 
+from app.api_common import AuthUser, _check_holds
 from app.seed import user_key
 
 NewEvent = Callable[..., tuple[int, list[int]]]
@@ -186,3 +189,28 @@ def test_a_hold_and_an_order_racing_for_one_seat_never_both_win(
         if bought == 201:
             # The buyer won, so no hold may survive on the sold seat.
             assert seat_ids(client, event_id, "held") == []
+
+
+def test_a_hold_ends_at_its_expiry_instant_not_a_moment_after(
+    client: httpx.Client, engine: Engine, users, new_event: NewEvent
+) -> None:
+    """At exactly expires_at the seat is free again.
+
+    The rule is `expires_at > now()`. A test through the API can't land on the exact
+    instant, so this one checks the rule in one transaction, where now() stands still:
+    test impact analysis found that `>=` survived every other test.
+    """
+    event_id, seats = new_event(seats=1)
+    assert hold(client, users.key(), event_id, seats).status_code == 200
+    someone_else = AuthUser(id=0, is_admin=False)
+
+    with Session(engine) as session, session.begin():
+        set_expiry = "UPDATE seat_holds SET expires_at = now() + :d WHERE event_id = :e"
+        session.execute(text(set_expiry), {"d": timedelta(0), "e": event_id})
+        _check_holds(session, someone_else, seats)  # expires now: free
+
+        session.execute(text(set_expiry), {"d": timedelta(microseconds=1), "e": event_id})
+        with pytest.raises(HTTPException) as held:
+            _check_holds(session, someone_else, seats)  # a microsecond left: still held
+        assert held.value.status_code == 409
+        session.rollback()

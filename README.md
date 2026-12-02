@@ -204,7 +204,7 @@ Hypothesis plays two buyers through random sequences of holds, releases, orders 
 
 ## Test impact analysis
 
-`scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three bugs the full suite misses. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
+`scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three planted bugs the full pytest suite missed: two were real test gaps, now closed, and one is caught by CI's `prove_problems.py` instead. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
 
 ## Shop and promo codes
 
