@@ -572,8 +572,12 @@ def init_db(engine: Engine, with_seat_index: bool = True, every_start: bool = Fa
             step(engine)
         with engine.begin() as conn:
             if with_seat_index:
-                index = f"CREATE INDEX IF NOT EXISTS {SEAT_LOOKUP_INDEX}"
-                conn.execute(text(f"{index} ON seats (event_id, status, id)"))
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {SEAT_LOOKUP_INDEX} "
+                        "ON seats (event_id, status, id)"
+                    )
+                )
             else:
                 conn.execute(text(f"DROP INDEX IF EXISTS {SEAT_LOOKUP_INDEX}"))
             conn.execute(text("ANALYZE seats"))
