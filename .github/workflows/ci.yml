@@ -184,6 +184,49 @@ jobs:
             exit 1
           fi
 
+  migrations:
+    name: Deploys don't take the API down
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: booking
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the previous version (the base of this change)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before || 'main' }}
+          path: previous
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: pip install -e ".[dev]"
+      - name: Lint the migrations with squawk
+        run: python scripts/lint_migrations.py
+      - name: The lint fails on a risky new migration
+        run: python scripts/lint_migrations.py --self-test
+      - name: Generated SQL is up to date
+        run: git diff --exit-code deploy/migrations.sql
+      - name: The previous version and this one serve the same database
+        run: python scripts/rolling_deploy.py --previous previous
+      - name: The check fails when a column the previous version uses is renamed
+        run: |
+          if python scripts/rolling_deploy.py --previous previous --break; then
+            echo "::error::the rolling deploy check passed after an early rename"
+            exit 1
+          fi
+
   contracts:
     name: Consumer contracts (Pact)
     runs-on: ubuntu-latest

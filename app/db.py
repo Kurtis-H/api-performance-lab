@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Callable
 from datetime import datetime
 
 from sqlalchemy import (
@@ -26,6 +27,15 @@ SEAT_LOOKUP_INDEX = "ix_seats_event_status"
 
 class Base(DeclarativeBase):
     pass
+
+
+class SchemaMigration(Base):
+    """Which startup migrations have run, so each runs once."""
+
+    __tablename__ = "schema_migrations"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class User(Base):
@@ -496,25 +506,93 @@ def _add_payments(engine: Engine) -> None:
         )
 
 
-def init_db(engine: Engine, with_seat_index: bool = True) -> None:
-    """Create tables, run the in-place migrations, then add or drop the seat index."""
-    Base.metadata.create_all(engine)
-    _hash_stored_keys(engine)
-    _add_seat_layout(engine)
-    _add_order_discounts(engine)
-    _add_support(engine)
-    _add_cancellations(engine)
-    _add_email_outbox(engine)
-    _add_passwords(engine)
-    _add_payments(engine)
-    with engine.begin() as conn:
-        if with_seat_index:
+# A migration that can't get its lock in time fails the start instead of waiting:
+# while an ALTER TABLE waits for a lock, every query on that table queues behind
+# it. The old version keeps serving, and the start is retried.
+MIGRATION_LOCK_TIMEOUT_MS = 2000
+# And no statement runs unbounded: a backfill too big for this belongs in a batched job.
+MIGRATION_STATEMENT_TIMEOUT_MS = 5 * 60 * 1000
+
+# In order. Each is safe to run again, but runs once: its name is recorded in
+# schema_migrations, so a routine restart takes no locks at all. Add new ones at
+# the end, under a new name.
+MIGRATIONS: list[tuple[str, Callable[[Engine], None]]] = [
+    ("hash stored keys", _hash_stored_keys),
+    ("seat layout", _add_seat_layout),
+    ("order discounts", _add_order_discounts),
+    ("support", _add_support),
+    ("cancellations", _add_cancellations),
+    ("email outbox", _add_email_outbox),
+    ("passwords", _add_passwords),
+    ("payments", _add_payments),
+]
+
+
+def pending_migrations(engine: Engine) -> list[str]:
+    with engine.connect() as conn:
+        done = set(conn.scalars(text("SELECT name FROM schema_migrations")))
+    return [name for name, _ in MIGRATIONS if name not in done]
+
+
+def _seat_index(engine: Engine, wanted: bool) -> None:
+    """Add or drop the seat lookup index without blocking writes, and only if needed."""
+    with engine.connect() as conn:
+        valid = conn.scalar(
+            text(
+                "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "WHERE c.relname = :name"
+            ),
+            {"name": SEAT_LOOKUP_INDEX},
+        )
+    if valid is True and wanted or valid is None and not wanted:
+        return  # already as wanted: no DDL, no locks
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        # CONCURRENTLY can't run in a transaction, and a failed one leaves an invalid
+        # index behind; drop that first.
+        conn.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {SEAT_LOOKUP_INDEX}"))
+        if wanted:
             conn.execute(
                 text(
-                    f"CREATE INDEX IF NOT EXISTS {SEAT_LOOKUP_INDEX} "
+                    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {SEAT_LOOKUP_INDEX} "
                     "ON seats (event_id, status, id)"
                 )
             )
-        else:
-            conn.execute(text(f"DROP INDEX IF EXISTS {SEAT_LOOKUP_INDEX}"))
         conn.execute(text("ANALYZE seats"))
+
+
+def init_db(engine: Engine, with_seat_index: bool = True, every_start: bool = False) -> None:
+    """Create tables, run the migrations not run yet, then add or drop the seat index.
+
+    `every_start` is problem migrations_every_start: run every migration again on
+    each start, with no lock timeout, as this function used to.
+    """
+    Base.metadata.create_all(engine)  # only creates what's missing; reads the catalog
+    if every_start:
+        for _, step in MIGRATIONS:
+            step(engine)
+        with engine.begin() as conn:
+            if with_seat_index:
+                index = f"CREATE INDEX IF NOT EXISTS {SEAT_LOOKUP_INDEX}"
+                conn.execute(text(f"{index} ON seats (event_id, status, id)"))
+            else:
+                conn.execute(text(f"DROP INDEX IF EXISTS {SEAT_LOOKUP_INDEX}"))
+            conn.execute(text("ANALYZE seats"))
+        return
+    migrator = make_engine(
+        engine.url.render_as_string(hide_password=False),
+        pool_size=1,
+        max_overflow=0,
+        lock_timeout_ms=MIGRATION_LOCK_TIMEOUT_MS,
+        statement_timeout_ms=MIGRATION_STATEMENT_TIMEOUT_MS,
+    )
+    try:
+        for name in pending_migrations(migrator):
+            dict(MIGRATIONS)[name](migrator)
+            with migrator.begin() as conn:
+                conn.execute(
+                    text("INSERT INTO schema_migrations (name) VALUES (:n) ON CONFLICT DO NOTHING"),
+                    {"n": name},
+                )
+        _seat_index(migrator, with_seat_index)
+    finally:
+        migrator.dispose()

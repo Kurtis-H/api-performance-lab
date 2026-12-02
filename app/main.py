@@ -119,7 +119,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        init_db(engine, with_seat_index=not settings.has("missing_index"))
+        init_db(
+            engine,
+            with_seat_index=not settings.has("missing_index"),
+            every_start=settings.has("migrations_every_start"),
+        )
         feature_flags.create_table(engine)
         flags.start()
         sender = (

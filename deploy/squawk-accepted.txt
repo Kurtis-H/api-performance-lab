@@ -1,0 +1,8 @@
+# Findings in migrations that have already run, reviewed and accepted.
+# Format: migration | rule | why it's accepted
+# A new migration gets no entry here: fix what squawk finds instead.
+support | adding-not-nullable-field | orders.reference was backfilled and set NOT NULL in one migration that ran once, while orders was small. A new one: add CHECK (reference IS NOT NULL) NOT VALID, VALIDATE it, then SET NOT NULL, which then needs no scan.
+support | require-concurrent-index-creation | The unique index on orders.reference was built once, on a small table. A new index uses CREATE INDEX CONCURRENTLY (see _seat_index).
+email outbox | require-concurrent-index-creation | The partial index ix_orders_unsent was built once, on a small table.
+passwords | ban-drop-not-null | users.api_key_hash became optional for accounts with a password. Nothing reads it as required, and the old version always sets it, so both versions keep working.
+passwords | require-concurrent-index-creation | ix_users_email_lower was built once, on a small users table.

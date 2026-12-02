@@ -29,6 +29,8 @@ KNOWN_BUGS: dict[str, str] = {
     "session_survives_logout": "Signing out doesn't end the session, so a copied token still works",
     "unenforced_flag": "Flags only hide features in the website; the API still allows them",
     "receipt_in_request": "Receipts are sent inside the order request: a mail outage fails orders",
+    "migrations_every_start": "Every start re-runs every migration with no lock timeout, "
+    "so a deploy during a slow query queues all requests behind an ALTER TABLE",
 }
 
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/booking"

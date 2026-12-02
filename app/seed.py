@@ -189,7 +189,11 @@ def main(argv: list[str] | None = None) -> None:
 
     settings = Settings.from_env()
     engine = make_engine(settings.database_url)
-    init_db(engine, with_seat_index=not settings.has("missing_index"))
+    init_db(
+        engine,
+        with_seat_index=not settings.has("missing_index"),
+        every_start=settings.has("migrations_every_start"),
+    )
     reset(engine)
     seed(engine, args.events, args.seats, args.users)
     warm(engine)

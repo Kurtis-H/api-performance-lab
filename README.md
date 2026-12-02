@@ -40,7 +40,7 @@ Quote your reference if you contact us.
 
 ## The problems
 
-Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap, the mail outage and the two sign-in problems are measured with pytest.
+Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap, the mail outage, the two sign-in problems and the migration locks are measured with pytest.
 
 | Problem | Switch on | What it does to the API | Caught by |
 |---|---|---|---|
@@ -57,10 +57,11 @@ Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users,
 | [Double refund](docs/problems/double-refund.md) | `double_refund` | 10 cancels at once all succeed: 10 refunds, and 40 shirts back in stock for an order of 4 | 10-cancel contention test (pytest) |
 | [Flag only hidden in the website](docs/problems/unenforced-flag.md) | `unenforced_flag` | with the shop flag off, the website hides it but the API still sells products to anyone who calls it | flag-off tests that call the API directly (pytest) |
 | [Receipt sent inside the request](docs/problems/receipt-in-request.md) | `receipt_in_request` | with the mail server down, 10 of 10 orders fail with 500 instead of 0; healthy mail hides it | mail-outage test (pytest) |
+| [Migrations run on every start](docs/problems/migrations-every-start.md) | `migrations_every_start` | a deploy during a slow query blocks every read of `orders`, `seats` and `users` until it times out (3 s), instead of under 1 s | restart test (pytest) |
 | [Sign-in tells who has an account](docs/problems/login-enumeration.md) | `login_enumeration` | a failed sign-in says "No account with that email" or "Wrong password", and an unknown email answers 4x faster; both are still 401 | same-response and timing tests (pytest) |
 | [Signing out doesn't end the session](docs/problems/session-survives-logout.md) | `session_survives_logout` | sign-out returns 204 and the app looks signed out, but a copy of the token keeps working for 12 hours | reuse-after-sign-out test (pytest, and k6 for every buyer) |
 
-Twelve of the fifteen don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
+Thirteen of the sixteen don't show up in a normal load test at all. Each page explains which kind of test does catch it, and why.
 
 ## The tests
 
@@ -132,6 +133,7 @@ Every push and pull request runs:
 
 * **test (3.11 / 3.12 / 3.13):** ruff, mypy, all pytest suites with 80% coverage required, pip-audit
 * **Every problem is real and caught:** `prove_problems.py`
+* **Deploys don't take the API down:** squawk on the migrations (and proof it catches a risky one), and the previous version and this one serving the same database
 * **Query plans stay fast:** the plan gate, and proof it fails without the seat index
 * **Test impact:** on main, builds the map of which tests run which lines; on pull requests, runs first only the tests the diff can affect
 * **Consumer contracts (Pact):** checks out the apps' `pacts/`, replays every interaction against the real API, then runs `scripts/prove_contracts.py` once per app: three breaking changes (a renamed field, 400 instead of 409, 403 instead of 404) must fail both contracts, a change to a field no app uses must fail neither, and dropping seat labels from orders must fail booking-web's contract but not booking-mobile's (the mobile app copes without them)
@@ -161,10 +163,12 @@ tests/unit/     config, cache, rate limiter, regression gate, flag rollout bucke
                 test impact selection
 perf/k6/        k6 scenarios and the shared traffic mix
 perf/compare.py the regression gate; perf/baseline.json is its baseline
+deploy/         migrations.sql (generated, for squawk) and the accepted squawk findings
 perf/plans.py   the query plan gate; perf/plans.json is its baseline
 scripts/        prove_problems.py and prove_contracts.py (each check must fail when it should),
                 serve.sh for running the API locally, screenshots.py for the pictures above,
-                impact.py and impact_eval.py for test impact analysis
+                impact.py and impact_eval.py for test impact analysis, lint_migrations.py
+                and rolling_deploy.py for deploys
 postman/        Newman collection and environment
 monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
 docs/           one write-up per problem, plus findings.md, testing-login.md and payments.md
@@ -204,6 +208,9 @@ A buyer can hold up to 10 seats for 10 minutes (`HOLD_SECONDS`), so no one else 
 
 Hypothesis plays two buyers through random sequences of holds, releases, orders and cancels, and after every step checks the API against a simple model: no seat sold twice, sold seats match live orders, stock never negative, totals and refunds add up. To prove it can fail, a second test plants four logic bugs in the running API, one at a time, and the model catches all four. A failure shrinks to its shortest steps to reproduce, such as "buyer 0 holds seat 1, then buyer 1 buys it". See [docs/model-based-testing.md](docs/model-based-testing.md).
 
+## Deploys without downtime
+
+The API migrates its schema on start, and a restart used to run every migration again: harmless changes, but each `ALTER TABLE` still took an exclusive lock. With a slow query running, a deploy queued every request on `orders`, `seats` and `users` behind it; a test reproduces that. Now each migration runs once and is recorded, new ones give up after 2 seconds instead of queueing, and the seat index is built `CONCURRENTLY`. [squawk](https://squawkhq.com) lints the migration SQL, and a rolling-deploy check runs the previous version and this one on the same database at once. See [docs/zero-downtime.md](docs/zero-downtime.md).
 ## Query plan gate
 
 `perf/plans.py` seeds 100,000 seats, captures the SQL the API really runs during nine journeys, runs EXPLAIN on each statement and fails on a sequential scan of a big table or a plan more than twice as costly as the baseline. On its first run it found that the event list scanned every seat in the table to count the 20 events on the page; counting per event with the index took it from 16 ms to 6.5 ms. CI also proves it fails when the seat index is lost. See [docs/query-plans.md](docs/query-plans.md).
