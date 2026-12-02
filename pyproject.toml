@@ -56,6 +56,7 @@ markers = [
     "catches_unaudited_lookup: fails when PERF_BUGS includes unaudited_lookup",
     "catches_double_refund: fails when PERF_BUGS includes double_refund",
     "catches_receipt_in_request: fails when PERF_BUGS includes receipt_in_request",
+    "catches_migrations_every_start: fails when PERF_BUGS includes migrations_every_start",
     "catches_unenforced_flag: fails when PERF_BUGS includes unenforced_flag",
     "catches_login_enumeration: fails when PERF_BUGS includes login_enumeration",
     "catches_session_survives_logout: fails when PERF_BUGS includes session_survives_logout",

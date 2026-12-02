@@ -91,7 +91,11 @@ def settings() -> Settings:
 @pytest.fixture(scope="session")
 def engine(settings: Settings) -> Iterator[Engine]:
     eng = make_engine(settings.database_url)
-    init_db(eng, with_seat_index=not settings.has("missing_index"))
+    init_db(
+        eng,
+        with_seat_index=not settings.has("missing_index"),
+        every_start=settings.has("migrations_every_start"),
+    )
     reset(eng)
     seed(eng, SEED_EVENTS, SEED_SEATS, SEED_USERS)
     with eng.begin() as conn:
