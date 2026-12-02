@@ -83,17 +83,26 @@ test that runs for a while on its own.
 
 ## What it found besides
 
-Three mutants were skipped because **the full suite didn't catch them either**.
-Each is a gap in the tests, not in the selection:
+Three mutants were skipped because **the full pytest suite didn't catch them
+either**. Each one was followed up:
 
-* `flags.py:128`: the flag cache refreshes when its interval is `> 0`; changed to
-  `>= 0`, nothing notices.
-* `routes/orders.py:266`: the guard around the promo-code race switch; `and`
-  changed to `or`, nothing notices.
-* `api_common.py:431`: a hold counts while `expires_at > now()`; changed to `>=`,
-  nothing notices. This one is a boundary that only matters at the exact instant a
-  hold expires, which is hard to hit from a test without freezing the database
-  clock.
+* `flags.py:128`: the flag cache starts a refresh thread when its interval is
+  `> 0`. Changed to `>= 0`, a refresh of 0 would reload the flags from the
+  database in a tight loop instead of turning refreshing off, and nothing
+  noticed. **Closed:** `test_a_refresh_of_zero_loads_the_flags_once_and_never_polls`.
+* `api_common.py:431`: a hold counts while `expires_at > now()`. Changed to
+  `>=`, a seat stays held for the instant it should come free, and nothing
+  noticed. No test through the API can land on that exact instant, so the new
+  test checks the rule inside one transaction, where `now()` stands still.
+  **Closed:** `test_a_hold_ends_at_its_expiry_instant_not_a_moment_after`.
+* `routes/orders.py:266`: the guard that skips the promo-code lock when the
+  `promo_race` switch is on. Changed `and` to `or`, the code would lock anyway,
+  so the switch would no longer open the race. That isn't a gap: CI's
+  `prove_problems.py` turns each switch on and requires its race test to fail,
+  and with this mutant the race test passes, so that job fails. The evaluation
+  only ran pytest, so it couldn't see it.
+
+Both new tests pass on the real code and fail with their mutant in place.
 
 ## Limits
 
