@@ -40,7 +40,7 @@ Quote your reference if you contact us.
 
 ## The problems
 
-Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap, the mail outage and the two sign-in problems are measured with pytest.
+Measured with k6 against 1,000 events and **1,000,000 seats**, 50 virtual users, unless noted. The race conditions, the audit gap, the mail outage, the two sign-in problems and the migration locks are measured with pytest.
 
 | Problem | Switch on | What it does to the API | Caught by |
 |---|---|---|---|
