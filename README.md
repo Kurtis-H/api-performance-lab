@@ -134,6 +134,7 @@ Every push and pull request runs:
 * **test (3.11 / 3.12 / 3.13):** ruff, mypy, all pytest suites with 80% coverage required, pip-audit
 * **Every problem is real and caught:** `prove_problems.py`
 * **Deploys don't take the API down:** squawk on the migrations (and proof it catches a risky one), and the previous version and this one serving the same database
+* **Query plans stay fast:** the plan gate, and proof it fails without the seat index
 * **Test impact:** on main, builds the map of which tests run which lines; on pull requests, runs first only the tests the diff can affect
 * **Consumer contracts (Pact):** checks out the apps' `pacts/`, replays every interaction against the real API, then runs `scripts/prove_contracts.py` once per app: three breaking changes (a renamed field, 400 instead of 409, 403 instead of 404) must fail both contracts, a change to a field no app uses must fail neither, and dropping seat labels from orders must fail booking-web's contract but not booking-mobile's (the mobile app copes without them)
 * **Postman collection (Newman)**
@@ -163,6 +164,7 @@ tests/unit/     config, cache, rate limiter, regression gate, flag rollout bucke
 perf/k6/        k6 scenarios and the shared traffic mix
 perf/compare.py the regression gate; perf/baseline.json is its baseline
 deploy/         migrations.sql (generated, for squawk) and the accepted squawk findings
+perf/plans.py   the query plan gate; perf/plans.json is its baseline
 scripts/        prove_problems.py and prove_contracts.py (each check must fail when it should),
                 serve.sh for running the API locally, screenshots.py for the pictures above,
                 impact.py and impact_eval.py for test impact analysis, lint_migrations.py
@@ -209,10 +211,13 @@ Hypothesis plays two buyers through random sequences of holds, releases, orders 
 ## Deploys without downtime
 
 The API migrates its schema on start, and a restart used to run every migration again: harmless changes, but each `ALTER TABLE` still took an exclusive lock. With a slow query running, a deploy queued every request on `orders`, `seats` and `users` behind it; a test reproduces that. Now each migration runs once and is recorded, new ones give up after 2 seconds instead of queueing, and the seat index is built `CONCURRENTLY`. [squawk](https://squawkhq.com) lints the migration SQL, and a rolling-deploy check runs the previous version and this one on the same database at once. See [docs/zero-downtime.md](docs/zero-downtime.md).
+## Query plan gate
+
+`perf/plans.py` seeds 100,000 seats, captures the SQL the API really runs during nine journeys, runs EXPLAIN on each statement and fails on a sequential scan of a big table or a plan more than twice as costly as the baseline. On its first run it found that the event list scanned every seat in the table to count the 20 events on the page; counting per event with the index took it from 16 ms to 6.5 ms. CI also proves it fails when the seat index is lost. See [docs/query-plans.md](docs/query-plans.md).
 
 ## Test impact analysis
 
-`scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three bugs the full suite misses. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
+`scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three planted bugs the full pytest suite missed: two were real test gaps, now closed, and one is caught by CI's `prove_problems.py` instead. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
 
 ## Shop and promo codes
 

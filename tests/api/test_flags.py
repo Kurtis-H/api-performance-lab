@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
+from app import flags as feature_flags
 from app.config import Settings
 from app.flags import bucket, reset_to_defaults
 from app.keys import hash_key
@@ -194,3 +195,28 @@ def test_a_refused_flag_change_changes_nothing_and_records_nothing(
     )
     assert own_app.get("/flags").json()["shop"] is True
     assert own_app.get("/admin/support-audit", headers=ADMIN, params={"limit": 1}).json() == before
+
+
+def test_a_refresh_of_zero_loads_the_flags_once_and_never_polls(engine: Engine) -> None:
+    """FLAGS_REFRESH_SECONDS=0 turns refreshing off; it must not mean "as fast as possible".
+
+    With `interval >= 0` a refresh thread would start and reload the flags from the
+    database in a tight loop. Test impact analysis found that nothing caught it.
+    """
+    store = feature_flags.Flags(engine, 0)
+    loads = 0
+    real_load = store.load
+
+    def counted() -> None:
+        nonlocal loads
+        loads += 1
+        real_load()
+
+    store.load = counted  # type: ignore[method-assign]
+    store.start()
+    try:
+        time.sleep(0.3)
+        assert loads == 1
+        assert store.get("shop").name == "shop"  # the one load worked
+    finally:
+        store.stop()

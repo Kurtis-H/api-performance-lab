@@ -64,16 +64,20 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 available = session.scalar(text(AVAILABLE_ON_EVENT), {"id": event.id})
                 items.append(_event_out(event, available or 0))
         else:
-            # Fix: count seats for the whole page in the same query.
+            # Fix: count seats for the whole page in the same query. Each count is a
+            # subquery on the (event_id, status) index, so it reads only this page's
+            # seats. (Joining seats and grouping made the planner scan every seat in
+            # the table; the query plan gate, perf/plans.py, caught it.)
             result = session.execute(
                 text(
                     "SELECT e.id, e.name, e.venue, e.starts_at, "
-                    "       count(s.id) - (SELECT count(*) FROM seat_holds h "
+                    "       (SELECT count(*) FROM seats s "
+                    "         WHERE s.event_id = e.id AND s.status = 'available') "
+                    "     - (SELECT count(*) FROM seat_holds h "
                     "         JOIN seats hs ON hs.id = h.seat_id AND hs.status = 'available' "
                     "         WHERE h.event_id = e.id AND h.expires_at > now()) AS available "
                     "FROM (SELECT * FROM events ORDER BY id LIMIT :limit OFFSET :offset) e "
-                    "LEFT JOIN seats s ON s.event_id = e.id AND s.status = 'available' "
-                    "GROUP BY e.id, e.name, e.venue, e.starts_at ORDER BY e.id"
+                    "ORDER BY e.id"
                 ),
                 {"limit": page.limit, "offset": page.offset},
             )
