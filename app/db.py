@@ -73,6 +73,34 @@ class AuthSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class Signup(Base):
+    """A sign-up waiting on its email (pentest BP-13).
+
+    Sign-up answers the same whether or not the email has an account, and the
+    difference goes to the inbox instead: a confirmation link for a new
+    address, or a note that the account already exists. The account is made
+    only when the link is used, so only the address's owner learns which it was.
+
+    The rows are also the outbox for those emails (app/mail.py). The token is
+    kept in full only until its email goes out, then only its SHA-256.
+    """
+
+    __tablename__ = "signups"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    # Argon2id of the chosen password; null once confirmed, and for the
+    # "you already have an account" note, which has no link.
+    password_hash: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Event(Base):
     __tablename__ = "events"
 

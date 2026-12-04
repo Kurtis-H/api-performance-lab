@@ -21,6 +21,7 @@ from app.api_common import (
 from app.context import Context
 from app.db import (
     AuthSession,
+    Signup,
     User,
 )
 from app.ratelimit import RateLimiter
@@ -31,6 +32,8 @@ from app.schemas import (
     Problem,
     RegisterIn,
     SessionOut,
+    SignupConfirmIn,
+    SignupOut,
 )
 
 
@@ -112,9 +115,124 @@ def add_routes(app: FastAPI, c: Context) -> None:
             raise HTTPException(401, "Sign in first: this needs a session, not an API key")
         return bearer.credentials
 
+    CHECK_EMAIL = "Check your email to finish signing up. The link works for {hours} hours."
+    BAD_LINK = "That sign-up link is wrong, used or expired. Sign up again for a new one."
+
+    def _sign_up_limits(request: Request, body: RegisterIn) -> str:
+        """The checks every sign-up passes first; returns the normalized email.
+
+        A refused password doesn't use up a sign-up: someone trying a few short
+        passwords shouldn't be locked out for an hour. Every other sign-up
+        counts, whether the email is taken or not.
+        """
+        client = _client(request)
+        wait = signups.peek(client)
+        if wait is not None:
+            raise _too_many(wait, "Too many new accounts from here; try again later")
+        email = auth.normalize_email(body.email)
+        problem = auth.password_problem(body.password, email)
+        if problem is not None:
+            raise HTTPException(400, problem)
+        wait = signups.check(client)
+        if wait is not None:
+            raise _too_many(wait, "Too many new accounts from here; try again later")
+        return email
+
+    @app.post(
+        "/auth/signup",
+        status_code=202,
+        response_model=SignupOut,
+        responses={**BAD_BODY, **TOO_MANY},
+        tags=["auth"],
+    )
+    @releases_connection
+    def signup(body: RegisterIn, request: Request, session: SessionDep) -> SignupOut:
+        """Start a sign-up: the account is made when the emailed link is used.
+
+        The answer is the same whether or not the email already has an account
+        (pentest BP-13). A new address gets a confirmation link; one with an
+        account gets a note saying so. Passwords: 12 to 128 characters, not a
+        common one, and not the email address; a refused one is a 400.
+        """
+        email = _sign_up_limits(request, body)
+        # Hashed either way, so a taken email doesn't answer faster.
+        password_hash = passwords.hash(body.password)
+        taken = session.scalar(select(User.id).where(func.lower(User.email) == email))
+        expires = datetime.now(UTC) + timedelta(hours=settings.signup_link_hours)
+        if taken is None:
+            token, digest = auth.new_token()
+            session.add(
+                Signup(
+                    email=email,
+                    name=body.name.strip(),
+                    password_hash=password_hash,
+                    token=token,
+                    token_hash=digest,
+                    expires_at=expires,
+                )
+            )
+        else:
+            session.add(Signup(email=email, name=body.name.strip(), expires_at=expires))
+        session.commit()
+        return SignupOut(detail=CHECK_EMAIL.format(hours=settings.signup_link_hours))
+
+    @app.post(
+        "/auth/signup/confirm",
+        status_code=201,
+        response_model=SessionOut,
+        responses={
+            **BAD_BODY,
+            409: {"model": Problem, "description": "The email got an account meanwhile"},
+        },
+        tags=["auth"],
+    )
+    @releases_connection
+    def confirm_signup(body: SignupConfirmIn, session: SessionDep) -> SessionOut:
+        """Finish a sign-up with the token from its email: makes the account and signs in.
+
+        A token works once. A wrong, used or expired one gets 400.
+        """
+        pending = session.scalar(
+            select(Signup)
+            .where(
+                Signup.token_hash == auth.token_hash(body.token),
+                Signup.confirmed_at.is_(None),
+                Signup.password_hash.is_not(None),
+                Signup.expires_at > func.now(),
+            )
+            .with_for_update()
+        )
+        if pending is None:
+            raise HTTPException(400, BAD_LINK)
+        password_hash = pending.password_hash
+        assert password_hash is not None
+        pending.confirmed_at = datetime.now(UTC)
+        pending.password_hash = None
+        if session.scalar(select(User.id).where(func.lower(User.email) == pending.email)):
+            # Two sign-ups for one address, both confirmed: the first one won.
+            session.commit()
+            raise HTTPException(409, "That email has an account now. Sign in instead.")
+        user = User(
+            name=pending.name,
+            email=pending.email,
+            password_hash=password_hash,
+            is_admin=False,
+            is_support=False,
+        )
+        session.add(user)
+        try:
+            session.flush()
+        except sa_exc.IntegrityError:
+            session.rollback()  # confirmed twice at once
+            raise HTTPException(409, "That email has an account now. Sign in instead.") from None
+        out = _start_session(session, user)
+        session.commit()
+        return out
+
     @app.post(
         "/auth/register",
         status_code=201,
+        deprecated=True,
         response_model=SessionOut,
         responses={
             **BAD_BODY,
@@ -125,8 +243,11 @@ def add_routes(app: FastAPI, c: Context) -> None:
     )
     @releases_connection
     def register(body: RegisterIn, request: Request, session: SessionDep) -> SessionOut:
-        """Create an account and sign in. Passwords: 12 to 128 characters, not a
-        common one, and not the email address."""
+        """Deprecated: use /auth/signup. Create an account and sign in at once.
+
+        Says when an email already has an account (pentest BP-13), so it goes
+        away once the apps sign up through /auth/signup. Passwords: 12 to 128
+        characters, not a common one, and not the email address."""
         client = _client(request)
         wait = signups.peek(client)
         if wait is not None:

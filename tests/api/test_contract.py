@@ -44,7 +44,7 @@ def filter_query(ctx, query) -> bool:
 # tries "000000000000" first. So on these two operations a 400 is fine when it
 # names a password rule (its fuzzed bad bodies trip the length rule too). The
 # rules themselves are tested in test_auth.py.
-PASSWORD_RULES = {"/auth/register", "/auth/password"}
+PASSWORD_RULES = {"/auth/register", "/auth/signup", "/auth/password"}
 RULE_MESSAGES = {
     "Use at least 12 characters",
     "Use at most 128 characters",
@@ -58,6 +58,18 @@ def password_rejections_name_a_rule(ctx, response, case) -> None:
     # A body that isn't JSON at all gets FastAPI's own 400; that's fine too.
     if case.path in PASSWORD_RULES and response.status_code == 400 and isinstance(case.body, dict):
         assert response.json().get("detail") in RULE_MESSAGES, response.text
+
+
+# A well-formed sign-up token that was never issued is refused, and the 400
+# must say the link is no good, nothing more. Real links are tested in
+# test_signup.py.
+CONFIRM = "/auth/signup/confirm"
+
+
+@schemathesis.check
+def unknown_tokens_get_the_bad_link_answer(ctx, response, case) -> None:
+    if case.path == CONFIRM and response.status_code == 400 and isinstance(case.body, dict):
+        assert "That sign-up link is wrong, used or expired" in response.json()["detail"]
 
 
 # Spread generated requests over many keys so the rate limiter doesn't turn
@@ -87,6 +99,12 @@ def test_api_matches_its_contract(case) -> None:
             headers={"X-API-Key": key},
             excluded_checks=[positive_data_acceptance],
             additional_checks=[password_rejections_name_a_rule],
+        )
+    elif case.path == CONFIRM:
+        case.call_and_validate(
+            headers={"X-API-Key": key},
+            excluded_checks=[positive_data_acceptance],
+            additional_checks=[unknown_tokens_get_the_bad_link_answer],
         )
     else:
         case.call_and_validate(headers={"X-API-Key": key})

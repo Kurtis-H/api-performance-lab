@@ -128,7 +128,12 @@ def create_app(
         flags.start()
         sender = (
             mail.Sender(
-                engine, settings.smtp_host, settings.smtp_port, settings.mail_interval_seconds
+                engine,
+                settings.smtp_host,
+                settings.smtp_port,
+                settings.mail_interval_seconds,
+                confirm_url=settings.signup_confirm_url,
+                link_hours=settings.signup_link_hours,
             )
             if settings.smtp_host
             else None

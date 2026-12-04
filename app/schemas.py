@@ -506,6 +506,17 @@ class RegisterIn(StrictModel):
     name: str = Field(min_length=1, max_length=100, pattern=rf"^[^{LINE_BREAKS_AND_CONTROLS}]+$")
 
 
+class SignupOut(BaseModel):
+    # The same for every sign-up that passes the password rules, so it doesn't
+    # tell whether the email already has an account (pentest BP-13).
+    detail: str
+
+
+class SignupConfirmIn(StrictModel):
+    # From the link or the code in the sign-up email.
+    token: str = Field(min_length=20, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class PasswordChangeIn(StrictModel):
     current_password: str = Field(min_length=1, max_length=1000)
     new_password: str = Field(min_length=1, max_length=1000, json_schema_extra=NEW_PASSWORD)
