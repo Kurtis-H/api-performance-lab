@@ -230,63 +230,6 @@ def add_routes(app: FastAPI, c: Context) -> None:
         return out
 
     @app.post(
-        "/auth/register",
-        status_code=201,
-        deprecated=True,
-        response_model=SessionOut,
-        responses={
-            **BAD_BODY,
-            409: {"model": Problem, "description": "An account with that email already exists"},
-            **TOO_MANY,
-        },
-        tags=["auth"],
-    )
-    @releases_connection
-    def register(body: RegisterIn, request: Request, session: SessionDep) -> SessionOut:
-        """Deprecated: use /auth/signup. Create an account and sign in at once.
-
-        Says when an email already has an account (pentest BP-13), so it goes
-        away once the apps sign up through /auth/signup. Passwords: 12 to 128
-        characters, not a common one, and not the email address."""
-        client = _client(request)
-        wait = signups.peek(client)
-        if wait is not None:
-            raise _too_many(wait, "Too many new accounts from here; try again later")
-        email = auth.normalize_email(body.email)
-        problem = auth.password_problem(body.password, email)
-        if problem is not None:
-            # A password the rules refuse doesn't use up a sign-up: someone
-            # trying a few short passwords shouldn't be locked out for an hour.
-            raise HTTPException(400, problem)
-        # Every sign-up that reaches the email check counts, taken or not, since
-        # "taken" is what the limit stops being looked up in bulk (BP-13).
-        wait = signups.check(client)
-        if wait is not None:
-            raise _too_many(wait, "Too many new accounts from here; try again later")
-        if session.scalar(select(User.id).where(func.lower(User.email) == email)) is not None:
-            # Says the email is taken: sign-up can't avoid it, unlike sign-in.
-            # The sign-up limit per address keeps it from being a fast lookup.
-            raise HTTPException(409, "An account with that email already exists. Sign in instead.")
-        user = User(
-            name=body.name.strip(),
-            email=email,
-            password_hash=passwords.hash(body.password),
-            is_admin=False,
-            is_support=False,
-        )
-        session.add(user)
-        try:
-            session.flush()
-        except sa_exc.IntegrityError:
-            session.rollback()  # the same email, registered a moment ago
-            raise HTTPException(
-                409, "An account with that email already exists. Sign in instead."
-            ) from None
-        out = _start_session(session, user)
-        session.commit()
-        return out
-
-    @app.post(
         "/auth/login",
         response_model=SessionOut,
         responses={

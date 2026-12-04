@@ -1227,9 +1227,95 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
+                  "pm.test(\"status 202: check your email\", () => pm.response.to.have.status(202));",
+                  "pm.collectionVariables.set(\"signupAnswer\", pm.response.text());",
+                  "pm.test(\"no account yet: it is made when the emailed link is used\", () => pm.expect(pm.response.json()).to.not.have.property(\"token\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/signup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "signup"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"email\": \"{{newEmail}}\", \"password\": \"correct horse battery staple\", \"name\": \"Postman Buyer\"}"
+            }
+          }
+        },
+        {
+          "name": "Read the sign-up email (Mailpit)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The API sends from its outbox every few tenths of a second: give it a moment.",
+                  "setTimeout(() => {}, 1500);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "const email = pm.response.json();",
+                  "pm.test(\"to the new buyer, asking to confirm\", () => {",
+                  "  pm.expect(email.To[0].Address).to.eql(pm.collectionVariables.get(\"newEmail\").toLowerCase());",
+                  "  pm.expect(email.Subject).to.eql(\"Confirm your email to finish signing up\");",
+                  "});",
+                  "const token = email.Text.match(/#token=([A-Za-z0-9_-]+)/)[1];",
+                  "pm.collectionVariables.set(\"signupToken\", token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{mailpitUrl}}/api/v1/message/latest",
+              "host": [
+                "{{mailpitUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "message",
+                "latest"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Confirm the sign-up with the emailed token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
                   "pm.test(\"status 201\", () => pm.response.to.have.status(201));",
                   "const body = pm.response.json();",
-                  "pm.test(\"signed in at once, with the email stored in lower case\", () => pm.expect(body.user.email).to.eql(pm.collectionVariables.get(\"newEmail\").toLowerCase()));",
+                  "pm.test(\"signed in, with the email stored in lower case\", () => pm.expect(body.user.email).to.eql(pm.collectionVariables.get(\"newEmail\").toLowerCase()));",
                   "pm.test(\"no password or hash in the response\", () => pm.expect(pm.response.text()).not.to.match(/hash|password/i));"
                 ]
               }
@@ -1244,30 +1330,36 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/auth/register",
+              "raw": "{{baseUrl}}/auth/signup/confirm",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "auth",
-                "register"
+                "signup",
+                "confirm"
               ]
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"email\": \"{{newEmail}}\", \"password\": \"correct horse battery staple\", \"name\": \"Postman Buyer\"}"
+              "raw": "{\"token\": \"{{signupToken}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         },
         {
-          "name": "Sign up again with the same email",
+          "name": "The same token a second time",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"status 409\", () => pm.response.to.have.status(409));"
+                  "pm.test(\"status 400: a link works once\", () => pm.response.to.have.status(400));"
                 ]
               }
             }
@@ -1281,13 +1373,57 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/auth/register",
+              "raw": "{{baseUrl}}/auth/signup/confirm",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "auth",
-                "register"
+                "signup",
+                "confirm"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"token\": \"{{signupToken}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Sign up again with the same email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 202, the same as for a new email (pentest BP-13)\", () => pm.response.to.have.status(202));",
+                  "pm.test(\"the same body, word for word\", () => pm.expect(pm.response.text()).to.eql(pm.collectionVariables.get(\"signupAnswer\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/signup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "signup"
               ]
             },
             "body": {
@@ -1318,6 +1454,43 @@
               }
             ],
             "url": {
+              "raw": "{{baseUrl}}/auth/signup",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "signup"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"email\": \"weak.{{newEmail}}\", \"password\": \"short\", \"name\": \"Postman Buyer\"}"
+            }
+          }
+        },
+        {
+          "name": "The old sign-up endpoint is gone",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"404 or 405\", () => pm.expect(pm.response.code).to.be.oneOf([404, 405]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
               "raw": "{{baseUrl}}/auth/register",
               "host": [
                 "{{baseUrl}}"
@@ -1329,7 +1502,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\"email\": \"weak.{{newEmail}}\", \"password\": \"short\", \"name\": \"Postman Buyer\"}"
+              "raw": "{\"email\": \"old.{{newEmail}}\", \"password\": \"correct horse battery staple\", \"name\": \"Old App\"}"
             }
           }
         },

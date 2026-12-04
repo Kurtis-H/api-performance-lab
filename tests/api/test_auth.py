@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from app.config import Settings
+from app.db import make_engine
 from app.main import create_app
 from app.seed import DEMO_PASSWORD, SUPPORT_EMAIL, user_key
 
@@ -31,11 +32,36 @@ def new_email() -> str:
     return f"buyer{next(_n)}.{time.monotonic_ns()}@example.test"
 
 
+_db: Engine | None = None
+
+
+def emailed_token(email: str) -> str | None:
+    """The token in the newest sign-up email to this address, or None if that
+    email was the "you already have an account" note. Read from the outbox row:
+    the tests run without a mail server, so it's still there."""
+    global _db
+    _db = _db or make_engine(Settings.from_env().database_url)
+    with _db.connect() as conn:
+        return conn.execute(
+            text(
+                "SELECT token FROM signups WHERE email = lower(trim(:e)) ORDER BY id DESC LIMIT 1"
+            ),
+            {"e": email},
+        ).scalar_one_or_none()
+
+
 def register(api: httpx.Client | TestClient, email: str | None = None, **body: Any) -> Any:
-    return api.post(
-        "/auth/register",
-        json={"email": email or new_email(), "password": GOOD, "name": "Test Buyer", **body},
+    """Sign up as a buyer does: /auth/signup, then the emailed token. Returns the
+    confirmation's response (201 and a session), or the sign-up's if it didn't
+    send a link: a refused one, or the 202 for an email that has an account."""
+    email = email or new_email()
+    started = api.post(
+        "/auth/signup", json={"email": email, "password": GOOD, "name": "Test Buyer", **body}
     )
+    token = emailed_token(email) if started.status_code == 202 else None
+    if token is None:
+        return started
+    return api.post("/auth/signup/confirm", json={"token": token})
 
 
 def login(api: httpx.Client | TestClient, email: str, password: str = GOOD) -> Any:
@@ -90,8 +116,10 @@ def test_email_ignores_case_and_spaces(client: httpx.Client) -> None:
     assert register(client, "  " + email.upper() + " ").status_code == 201
     assert login(client, email).status_code == 200
     assert login(client, email.title()).status_code == 200
-    # ...and the account was stored once, in lower case.
-    assert register(client, email.capitalize()).status_code == 409
+    # ...and the account was stored once, in lower case: signing up again in
+    # another case sends the "already has an account" note, not a link.
+    assert register(client, email.capitalize()).status_code == 202
+    assert emailed_token(email) is None
 
 
 def test_a_session_lasts_its_configured_time(client: httpx.Client) -> None:
@@ -228,9 +256,31 @@ def test_an_email_can_only_be_registered_once(client: httpx.Client) -> None:
     email = new_email()
     assert register(client, email).status_code == 201
     again = register(client, email, password="a different password")
-    assert again.status_code == 409
+    # The same answer as a new email (BP-13); the inbox gets a note, not a link.
+    assert again.status_code == 202 and emailed_token(email) is None
     # The first account's password still works; the second didn't overwrite it.
     assert login(client, email).status_code == 200
+    assert login(client, email, "a different password").status_code == 401
+
+
+def test_a_taken_email_and_a_new_one_get_the_same_answer(client: httpx.Client) -> None:
+    """Pentest BP-13: sign-up doesn't say which emails have accounts."""
+    taken = new_email()
+    assert register(client, taken).status_code == 201
+    answers = [
+        client.post("/auth/signup", json={"email": e, "password": GOOD, "name": "Probe"})
+        for e in (taken, new_email())
+    ]
+    assert [a.status_code for a in answers] == [202, 202]
+    assert answers[0].json() == answers[1].json()
+    assert answers[0].headers.get("content-length") == answers[1].headers.get("content-length")
+
+
+def test_the_old_sign_up_endpoint_is_gone(client: httpx.Client) -> None:
+    gone = client.post(
+        "/auth/register", json={"email": new_email(), "password": GOOD, "name": "Old App"}
+    )
+    assert gone.status_code in (404, 405)
 
 
 def test_a_made_up_or_missing_token_is_401(client: httpx.Client) -> None:
@@ -474,7 +524,7 @@ def test_a_refused_password_doesnt_use_up_a_sign_up(own_app: Any) -> None:
     assert codes == [400] * 5
     taken = new_email()
     assert register(api, taken).status_code == 201
-    assert register(api, taken).status_code == 409
+    assert register(api, taken).status_code == 202  # the note; it still counts
     assert register(api).status_code == 429
 
 

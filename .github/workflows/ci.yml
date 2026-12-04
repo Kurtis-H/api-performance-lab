@@ -282,6 +282,10 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s --health-timeout 5s --health-retries 30
+      # A throwaway inbox: the collection reads the sign-up link back from it.
+      mailpit:
+        image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
+        ports: ["1025:1025", "8025:8025"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -294,6 +298,7 @@ jobs:
       - run: pip install .
       - name: Start the API
         run: |
+          export SMTP_HOST=localhost SMTP_PORT=1025 MAIL_INTERVAL_SECONDS=0.2
           EVENTS=50 SEATS=100 USERS=20 RATE_LIMIT_PER_MINUTE=60 bash scripts/serve.sh > api.log 2>&1 &
           for i in $(seq 1 60); do curl -sf localhost:8000/health && exit 0; sleep 1; done
           cat api.log; exit 1

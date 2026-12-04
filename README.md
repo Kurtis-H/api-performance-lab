@@ -318,7 +318,6 @@ Every seeded account uses `booking-demo-password`; support is `support@example.t
 |---|---|
 | `POST /auth/signup` | Starts a sign-up (`202`, the same answer whether or not the email has an account). A new address is emailed a confirmation link; one with an account gets a note saying so. `400` with the reason if the password breaks a rule |
 | `POST /auth/signup/confirm` | Finishes a sign-up with the emailed token: makes the account and signs you in (`201`). The token works once, for 24 hours (`SIGNUP_LINK_HOURS`); `400` otherwise |
-| `POST /auth/register` | Deprecated, going away once the apps use `/auth/signup`: creates an account and signs you in at once, and says `409` if the email is taken (pentest BP-13) |
 | `POST /auth/login` | Starts a 12-hour session. Wrong email or wrong password: the same `401` |
 | `GET /auth/me` | Who is signed in |
 | `POST /auth/logout` | Ends the session on the server (`204`); the token stops working at once |
@@ -336,7 +335,7 @@ How it's built, and the test for each choice:
 | 5 wrong passwords per account and address, then one more every 3 minutes (`429` with `Retry-After`, even for the right password); unknown emails count too. Counted per account *and* address, so the guesser is locked out, not the owner | Brute force on one account, without letting anyone lock an owner out (pentest BP-12) | `test_too_many_wrong_passwords_lock_that_account_for_a_while`, `test_an_attacker_cant_lock_the_owner_out`, `login.js` under load |
 | 100 wrong passwords per account per hour, from all addresses together | Guessing spread over many addresses | `test_guessing_spread_over_many_addresses_is_still_stopped` |
 | 30 failures per address per minute | Password spraying: one guess at many accounts | `test_one_address_trying_many_accounts_is_throttled` |
-| 20 sign-ups per address per hour (a password the rules refuse doesn't count; a taken email does) | Keeps sign-up from flooding inboxes with confirmation emails, and slows the old `/auth/register`, which still says an email is taken | `test_one_address_can_only_make_so_many_accounts` |
+| 20 sign-ups per address per hour (a password the rules refuse doesn't count; a taken email does) | Keeps sign-up from flooding inboxes with confirmation emails | `test_one_address_can_only_make_so_many_accounts` |
 | Random 32-byte token; only its SHA-256 is stored; checked against the server on every request; ended sessions deleted at the user's next sign-in | A database leak doesn't hand out sessions; sign-out really ends them | [session_survives_logout](docs/problems/session-survives-logout.md), `test_a_session_ends_when_it_expires` |
 | A bearer token, not a cookie | No cross-site request forgery to defend against | |
 | `Cache-Control: no-store` on every sign-in and signed-in response | A shared computer's cache doesn't keep tokens or account pages | `test_nothing_about_a_session_is_cached` |

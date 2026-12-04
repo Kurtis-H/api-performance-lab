@@ -44,7 +44,7 @@ def filter_query(ctx, query) -> bool:
 # tries "000000000000" first. So on these two operations a 400 is fine when it
 # names a password rule (its fuzzed bad bodies trip the length rule too). The
 # rules themselves are tested in test_auth.py.
-PASSWORD_RULES = {"/auth/register", "/auth/signup", "/auth/password"}
+PASSWORD_RULES = {"/auth/signup", "/auth/password"}
 RULE_MESSAGES = {
     "Use at least 12 characters",
     "Use at most 128 characters",
