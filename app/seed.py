@@ -1,16 +1,28 @@
-"""Load deterministic test data.
+"""Load test data.
 
-    python -m app.seed --events 200 --seats 500 --users 200
+    python -m app.seed --events 200 --seats 500 --users 200 --random-keys
+    python -m app.seed --events 200 --seats 500 --users 200 --demo-keys
 
-API keys are predictable on purpose (``key-admin``, ``key-user-1`` ...) so the
-load tests and the Postman collection can log in. This is lab data, not real
-credentials: a real deployment must issue random keys (booking-pentest BP-01,
-accepted for the lab). Only their SHA-256 hashes are stored.
+API keys come in two kinds (booking-pentest BP-01):
+
+* ``--random-keys``: every key is a random 32-byte token, written once to a
+  keys file only the owner can read (``seed-keys.json`` by default). This is
+  what a deployment uses: one key reveals nothing about another.
+* ``--demo-keys``: the predictable ``key-admin``, ``key-user-1`` ... that the
+  load tests, the Postman collection and the other repos' test suites sign in
+  with. Test data only, and each caller asks for it explicitly.
+
+Either way, only the keys' SHA-256 hashes are stored.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from sqlalchemy import Engine, text
 
@@ -29,7 +41,45 @@ SUPPORT_EMAIL = "support@example.test"
 
 
 def user_key(n: int) -> str:
+    """The demo key for buyer n (``--demo-keys`` only)."""
     return f"key-user-{n}"
+
+
+@dataclass
+class Keys:
+    """The API keys a seed issues: the admin, the support agent and each buyer."""
+
+    admin: str
+    support: str
+    users: dict[int, str] = field(default_factory=dict)
+
+    @classmethod
+    def demo(cls, users: int) -> Keys:
+        return cls(ADMIN_KEY, SUPPORT_KEY, {n: user_key(n) for n in range(1, users + 1)})
+
+    @classmethod
+    def random(cls, users: int) -> Keys:
+        def token() -> str:
+            return secrets.token_urlsafe(32)
+
+        return cls(token(), token(), {n: token() for n in range(1, users + 1)})
+
+    def write(self, path: Path) -> None:
+        """Write the keys where only the owner can read them; they're shown nowhere else."""
+        data = {
+            "admin": self.admin,
+            "support": self.support,
+            "users": {str(n): k for n, k in self.users.items()},
+        }
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.chmod(path, 0o600)
+
+    @classmethod
+    def read(cls, path: Path) -> Keys:
+        data = json.loads(Path(path).read_text())
+        return cls(data["admin"], data["support"], {int(n): k for n, k in data["users"].items()})
 
 
 def reset(engine: Engine) -> None:
@@ -55,32 +105,39 @@ def demo_password_hash() -> str:
     )
 
 
-def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
-    """Insert users, events and seats in a few set-based statements."""
+def seed(
+    engine: Engine, events: int, seats_per_event: int, users: int, keys: Keys | None = None
+) -> Keys:
+    """Insert users, events and seats in a few set-based statements.
+
+    ``keys`` defaults to the demo keys, which the test suites rely on. Returns
+    the keys issued.
+    """
+    keys = keys or Keys.demo(users)
     password_hash = demo_password_hash()
     with engine.begin() as conn:
         conn.execute(
             text("INSERT INTO users (name, api_key_hash, is_admin) VALUES ('Admin', :key, true)"),
-            {"key": hash_key(ADMIN_KEY)},
+            {"key": hash_key(keys.admin)},
         )
+        # One statement for every buyer, keys passed as an array, in order.
         conn.execute(
             text(
                 "INSERT INTO users (name, api_key_hash, is_admin, email, password_hash) "
-                "SELECT 'User ' || g, "
-                "encode(sha256(convert_to('key-user-' || g, 'UTF8')), 'hex'), false, "
-                "'user' || g || '@example.test', :pw "
-                "FROM generate_series(1, :n) AS g"
+                "SELECT 'User ' || g, h.key_hash, false, 'user' || g || '@example.test', :pw "
+                "FROM unnest(CAST(:hashes AS text[])) WITH ORDINALITY AS h(key_hash, g) "
+                "ORDER BY g"
             ),
-            {"n": users, "pw": password_hash},
+            {"hashes": [hash_key(keys.users[n]) for n in range(1, users + 1)], "pw": password_hash},
         )
-        # Added after the buyers, so key-user-N stays user id N + 1.
+        # Added after the buyers, so buyer N stays user id N + 1.
         conn.execute(
             text(
                 "INSERT INTO users"
                 " (name, api_key_hash, is_admin, is_support, email, password_hash) "
                 "VALUES ('Support', :key, false, true, :email, :pw)"
             ),
-            {"key": hash_key(SUPPORT_KEY), "email": SUPPORT_EMAIL, "pw": password_hash},
+            {"key": hash_key(keys.support), "email": SUPPORT_EMAIL, "pw": password_hash},
         )
         conn.execute(
             text(
@@ -108,6 +165,7 @@ def seed(engine: Engine, events: int, seats_per_event: int, users: int) -> None:
             {"n": seats_per_event},
         )
     seed_shop(engine)
+    return keys
 
 
 # Promo codes a demo can use. EXPIRED is there to try out the error.
@@ -185,7 +243,30 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--events", type=int, default=200)
     parser.add_argument("--seats", type=int, default=500, help="seats per event")
     parser.add_argument("--users", type=int, default=200)
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument(
+        "--random-keys",
+        dest="demo_keys",
+        action="store_false",
+        default=None,
+        help="issue random keys and write them to --keys-file (what a deployment uses)",
+    )
+    kind.add_argument(
+        "--demo-keys",
+        dest="demo_keys",
+        action="store_true",
+        help="issue the predictable test keys key-admin, key-user-1 ... (test data only)",
+    )
+    parser.add_argument(
+        "--keys-file",
+        type=Path,
+        default=Path("seed-keys.json"),
+        help="where --random-keys writes the keys (readable by the owner only)",
+    )
     args = parser.parse_args(argv)
+    # Until every test setup asks for --demo-keys explicitly, leaving the choice out
+    # still means demo keys; then the default becomes random.
+    demo = True if args.demo_keys is None else args.demo_keys
 
     settings = Settings.from_env()
     engine = make_engine(settings.database_url)
@@ -195,11 +276,17 @@ def main(argv: list[str] | None = None) -> None:
         every_start=settings.has("migrations_every_start"),
     )
     reset(engine)
-    seed(engine, args.events, args.seats, args.users)
+    keys = Keys.demo(args.users) if demo else Keys.random(args.users)
+    seed(engine, args.events, args.seats, args.users, keys)
     warm(engine)
+    if demo:
+        issued = "demo keys (key-admin, key-user-1 ...: test data only)"
+    else:
+        keys.write(args.keys_file)
+        issued = f"random keys, written to {args.keys_file} (owner-only)"
     print(
         f"Seeded {args.events} events x {args.seats} seats "
-        f"({args.events * args.seats} seats) and {args.users} users."
+        f"({args.events * args.seats} seats) and {args.users} users, with {issued}."
     )
 
 

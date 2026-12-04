@@ -13,3 +13,6 @@ consumers/
 impact-map.json
 impact-eval.json
 junit.xml
+
+# API keys issued by `python -m app.seed --random-keys`
+seed-keys.json
