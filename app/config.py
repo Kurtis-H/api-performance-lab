@@ -94,6 +94,10 @@ class Settings:
     # email off; orders still record that their receipt is owed.
     smtp_host: str = ""
     smtp_port: int = 25
+    # Where the sign-up confirmation email links to; {token} is replaced.
+    signup_confirm_url: str = "http://localhost:5173/confirm-email#token={token}"
+    # How long a sign-up link works.
+    signup_link_hours: int = 24
     mail_interval_seconds: float = 2.0
     # Tracing (app/tracing.py): OTLP over HTTP to this collector, such as
     # http://jaeger:4318. Empty turns tracing off.
@@ -169,6 +173,10 @@ class Settings:
             card_failure_window_seconds=_int_env("CARD_FAILURE_WINDOW_SECONDS", 900),
             smtp_host=os.environ.get("SMTP_HOST", ""),
             smtp_port=_int_env("SMTP_PORT", 25),
+            signup_confirm_url=os.environ.get(
+                "SIGNUP_CONFIRM_URL", "http://localhost:5173/confirm-email#token={token}"
+            ),
+            signup_link_hours=_int_env("SIGNUP_LINK_HOURS", 24),
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             flags_refresh_seconds=_float_env("FLAGS_REFRESH_SECONDS", 5.0),

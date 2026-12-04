@@ -1,4 +1,4 @@
-"""Order receipts and cancellation emails, sent from an outbox.
+"""Order receipts, cancellation and sign-up emails, sent from an outbox.
 
 An order never waits for email. Placing or cancelling an order only commits
 the order; each order row then says which emails it still needs
@@ -96,6 +96,43 @@ def cancellation(to: str, reference: str, refund_cents: int) -> EmailMessage:
     return message
 
 
+def confirm_signup(to: str, name: str, link: str, token: str, hours: int) -> EmailMessage:
+    message = EmailMessage()
+    message["From"] = FROM
+    message["To"] = to
+    message["Subject"] = "Confirm your email to finish signing up"
+    message.set_content(
+        f"Hi {name},\n\n"
+        "Use this link to confirm your email and finish signing up:\n\n"
+        f"  {link}\n\n"
+        f"In the app, you can paste this code instead:\n\n  {token}\n\n"
+        f"The link works once, for {hours} hours. If you didn't sign up, ignore this "
+        "email and no account is made.\n"
+    )
+    return message
+
+
+def already_registered(to: str) -> EmailMessage:
+    message = EmailMessage()
+    message["From"] = FROM
+    message["To"] = to
+    message["Subject"] = "You already have an account"
+    message.set_content(
+        "Someone tried to sign up with this email, but it already has an account, "
+        "so nothing changed.\n\n"
+        "If it was you, sign in instead, or change your password from your account. "
+        "If it wasn't, you can ignore this email.\n"
+    )
+    return message
+
+
+# Sign-ups whose email hasn't gone out (app/db.py Signup), oldest first.
+_CLAIM_SIGNUPS = text(
+    "SELECT id, email, name, token FROM signups WHERE sent_at IS NULL "
+    "ORDER BY id LIMIT :batch FOR UPDATE SKIP LOCKED"
+)
+
+
 # Orders that still need an email, oldest first, skipping rows another sender
 # holds. Locked until this sender commits, so the send and the mark go together.
 _CLAIM = text(
@@ -129,8 +166,12 @@ class Sender:
         interval: float = 2.0,
         batch: int = 20,
         timeout: float = 5.0,
+        confirm_url: str = "http://localhost:5173/confirm-email#token={token}",
+        link_hours: int = 24,
     ) -> None:
         self.engine = engine
+        self.confirm_url = confirm_url
+        self.link_hours = link_hours
         self.host = host
         self.port = port
         self.interval = interval
@@ -167,12 +208,31 @@ class Sender:
         """
         with self.engine.begin() as conn:
             rows = conn.execute(_CLAIM, {"batch": self.batch}).mappings().all()
-            if not rows:
+            signups = conn.execute(_CLAIM_SIGNUPS, {"batch": self.batch}).mappings().all()
+            if not rows and not signups:
                 return 0
             with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as smtp:
                 for row in rows:
                     self._send_one(conn, smtp, row)
-        return len(rows)
+                for signup in signups:
+                    self._send_signup(conn, smtp, signup)
+        return max(len(rows), len(signups))
+
+    def _send_signup(self, conn, smtp: smtplib.SMTP, row) -> None:  # type: ignore[no-untyped-def]
+        if row["token"] is None:
+            smtp.send_message(already_registered(row["email"]))
+            EMAILS_SENT.labels("already_registered").inc()
+        else:
+            link = self.confirm_url.replace("{token}", row["token"])
+            smtp.send_message(
+                confirm_signup(row["email"], row["name"], link, row["token"], self.link_hours)
+            )
+            EMAILS_SENT.labels("confirm_signup").inc()
+        # The full token leaves the database once it's in the email.
+        conn.execute(
+            text("UPDATE signups SET sent_at = now(), token = NULL WHERE id = :id"),
+            {"id": row["id"]},
+        )
 
     def _send_one(self, conn, smtp: smtplib.SMTP, row) -> None:  # type: ignore[no-untyped-def]
         to = row["email"]

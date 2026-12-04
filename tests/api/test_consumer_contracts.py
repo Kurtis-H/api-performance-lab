@@ -29,6 +29,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import Engine, text
+
+from app import auth
+from app.config import Settings
 
 pact = pytest.importorskip("pact", reason="pact-python is a dev dependency")
 
@@ -74,17 +78,39 @@ CONTRACT_PASSWORD = "correct horse battery staple"
 _accounts = itertools.count(1)
 
 
-def _new_account(client: httpx.Client) -> dict[str, str]:
-    email = f"pact.{next(_accounts)}.{time.monotonic_ns()}@example.test"
-    created = client.post(
-        "/auth/register",
-        json={"email": email, "password": CONTRACT_PASSWORD, "name": "Pact Buyer"},
+def _new_email() -> str:
+    return f"pact.{next(_accounts)}.{time.monotonic_ns()}@example.test"
+
+
+def _pending_signup(engine: Engine, email: str) -> str:
+    """A sign-up as /auth/signup leaves it, with its email sent: returns the
+    token the email carried. Written straight to the table because the token
+    is otherwise only in the email."""
+    s = Settings.from_env()
+    password_hash = auth.Passwords.make(s.password_hash_memory_kib, s.password_hash_time_cost).hash(
+        CONTRACT_PASSWORD
     )
-    created.raise_for_status()
-    return {"email": email, "token": created.json()["token"]}
+    token, digest = auth.new_token()
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO signups (email, name, password_hash, token_hash, expires_at, sent_at) "
+                "VALUES (:email, 'Pact Buyer', :pw, :digest, now() + interval '1 hour', now())"
+            ),
+            {"email": email, "pw": password_hash, "digest": digest},
+        )
+    return token
 
 
-def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
+def _new_account(client: httpx.Client, engine: Engine) -> dict[str, str]:
+    """An account made the way a buyer makes one: sign-up, then the emailed link."""
+    email = _new_email()
+    confirmed = client.post("/auth/signup/confirm", json={"token": _pending_signup(engine, email)})
+    confirmed.raise_for_status()
+    return {"email": email, "token": confirmed.json()["token"]}
+
+
+def states(client: httpx.Client, engine: Engine) -> dict[str, Callable[[], State]]:
     """Each consumer state: create its data, return the ids the pact asks for."""
 
     def available() -> State:
@@ -167,7 +193,7 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
         return {"reference": reference, "buyerId": found.json()["buyer"]["id"]}
 
     def signed_out() -> State:
-        account = _new_account(client)
+        account = _new_account(client, engine)
         client.post(
             "/auth/logout", headers={"Authorization": f"Bearer {account['token']}"}
         ).raise_for_status()
@@ -191,11 +217,13 @@ def states(client: httpx.Client) -> dict[str, Callable[[], State]]:
         "a buyer has an order and a hold": support_case,
         # Sign-in: a fresh account (its email), or one already signed in (its
         # session token, for "Authorization: Bearer ...").
-        "a buyer has an account": lambda: {"email": _new_account(client)["email"]},
-        "a buyer is signed in": lambda: _new_account(client),
+        "a buyer has an account": lambda: {"email": _new_account(client, engine)["email"]},
+        "a buyer is signed in": lambda: _new_account(client, engine),
         "a buyer has signed out": signed_out,
-        "no account uses an email": lambda: {
-            "email": f"pact.new.{next(_accounts)}.{time.monotonic_ns()}@example.test"
+        "no account uses an email": lambda: {"email": _new_email()},
+        # Sign-up: the token from a confirmation email that's waiting to be used.
+        "a sign-up is waiting on its email": lambda: {
+            "token": _pending_signup(engine, _new_email())
         },
     }
 
@@ -209,8 +237,8 @@ def _set_card_checkout(client: httpx.Client, on: bool) -> None:
 
 
 @pytest.fixture(scope="module")
-def state_url(client: httpx.Client) -> Iterator[str]:
-    handlers = states(client)
+def state_url(client: httpx.Client, engine: Engine) -> Iterator[str]:
+    handlers = states(client, engine)
     # What to undo after an interaction, for states that change more than data.
     teardowns: dict[str, Callable[[], None]] = {
         "card checkout is on": lambda: _set_card_checkout(client, False),

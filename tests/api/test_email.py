@@ -73,9 +73,11 @@ def outbox(engine: Engine) -> Engine:
     """Starts each test with an empty outbox.
 
     The other tests' orders were placed with email off, so they're all still
-    owed a receipt. Marking them sent keeps each test to its own orders.
+    owed a receipt, and their sign-ups a confirmation. Marking them sent keeps
+    each test to its own emails.
     """
     with engine.begin() as conn:
+        conn.execute(text("UPDATE signups SET sent_at = now(), token = NULL WHERE sent_at IS NULL"))
         conn.execute(
             text(
                 "UPDATE orders SET receipt_sent_at = coalesce(receipt_sent_at, now()), "
