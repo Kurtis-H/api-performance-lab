@@ -1,13 +1,13 @@
 """Load test data.
 
-    python -m app.seed --events 200 --seats 500 --users 200 --random-keys
+    python -m app.seed --events 200 --seats 500 --users 200
     python -m app.seed --events 200 --seats 500 --users 200 --demo-keys
 
 API keys come in two kinds (booking-pentest BP-01):
 
-* ``--random-keys``: every key is a random 32-byte token, written once to a
-  keys file only the owner can read (``seed-keys.json`` by default). This is
-  what a deployment uses: one key reveals nothing about another.
+* ``--random-keys`` (the default): every key is a random 32-byte token,
+  written once to a keys file only the owner can read (``seed-keys.json`` by
+  default). One key reveals nothing about another.
 * ``--demo-keys``: the predictable ``key-admin``, ``key-user-1`` ... that the
   load tests, the Postman collection and the other repos' test suites sign in
   with. Test data only, and each caller asks for it explicitly.
@@ -249,7 +249,7 @@ def main(argv: list[str] | None = None) -> None:
         dest="demo_keys",
         action="store_false",
         default=None,
-        help="issue random keys and write them to --keys-file (what a deployment uses)",
+        help="issue random keys and write them to --keys-file (the default)",
     )
     kind.add_argument(
         "--demo-keys",
@@ -264,9 +264,9 @@ def main(argv: list[str] | None = None) -> None:
         help="where --random-keys writes the keys (readable by the owner only)",
     )
     args = parser.parse_args(argv)
-    # Until every test setup asks for --demo-keys explicitly, leaving the choice out
-    # still means demo keys; then the default becomes random.
-    demo = True if args.demo_keys is None else args.demo_keys
+    # Random unless demo keys are asked for by name: a seed that forgets to choose
+    # never issues guessable keys (booking-pentest BP-01).
+    demo = bool(args.demo_keys)
 
     settings = Settings.from_env()
     engine = make_engine(settings.database_url)

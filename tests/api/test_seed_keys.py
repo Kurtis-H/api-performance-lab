@@ -126,3 +126,15 @@ def test_buyer_n_is_still_user_id_n_plus_1(scratch_db: str, tmp_path: Path) -> N
             ).scalar_one()
             assert user_id == n + 1
     engine.dispose()
+
+
+def test_random_keys_unless_demo_keys_are_asked_for(
+    scratch_db: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    main(["--events", "1", "--seats", "1", "--users", "2"])
+
+    keys = Keys.read(tmp_path / "seed-keys.json")
+    hashes = stored_hashes(scratch_db)
+    assert hash_key(keys.users[1]) in hashes
+    assert hash_key(user_key(1)) not in hashes and hash_key(ADMIN_KEY) not in hashes
