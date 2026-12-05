@@ -162,6 +162,29 @@ class Order(Base):
     ship_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
 
 
+class OrderRequest(Base):
+    """An Idempotency-Key a buyer sent with an order, so a retry can't buy twice.
+
+    Claimed (order_id null) before anything is checked or charged, in its own
+    commit, so a second request with the same key sees it at once. Set to the
+    order in the order's own commit; deleted if the request fails, so a retry
+    can still go through. Kept a day (docs/idempotency.md).
+    """
+
+    __tablename__ = "order_requests"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # sha256 of the request body: the same key with a different body is a mistake.
+    body_hash: Mapped[str] = mapped_column(String(64))
+    order_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("orders.id", ondelete="CASCADE"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Product(Base):
     """Something sold besides seats: an add-on for one event, or merch (no event)."""
 

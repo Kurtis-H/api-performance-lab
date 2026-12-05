@@ -171,7 +171,7 @@ scripts/        prove_problems.py and prove_contracts.py (each check must fail w
                 and rolling_deploy.py for deploys
 postman/        Newman collection and environment
 monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
-docs/           one write-up per problem, plus findings.md, testing-login.md and payments.md
+docs/           one write-up per problem, plus findings.md, testing-login.md, payments.md and idempotency.md
 ```
 
 ## Venue layouts
@@ -278,6 +278,7 @@ Orders can be paid by card, with a shipping address for merch, through a fake ca
 * **Nothing kept but the brand and last four.** The number, expiry and security code are never stored, logged or repeated back, not even in a 422. FastAPI's default 422 repeats the invalid value, so this API's handler drops it for every field, passwords included.
 * **A refused card changes nothing.** A declined card, or the processor failing (502), places no order: the seats stay for sale and no stock is taken.
 * **Card testing is cut off.** After 5 refused cards, every card a buyer tries is refused with 429 for a while, including a good one, so a list of stolen numbers can't be checked. The k6 checkout test found a race in the first version, 8 cards checked against a limit of 5, because attempts in flight all passed the check before any refusal was counted. Each attempt now holds a token from the start ([details](docs/payments.md#a-race-the-load-test-found)).
+* **A retry never buys twice.** Send an `Idempotency-Key` with an order and a retry with the same key returns the first order instead of charging again; four identical requests at once place one order ([docs/idempotency.md](docs/idempotency.md)).
 * **Rolled out behind a flag.** `card_checkout` makes a card part of every order, so unlike the other flags it starts off. An admin turns it on once the clients send cards.
 
 ## Support console
