@@ -141,8 +141,9 @@ def test_a_paid_order_gets_one_receipt_with_what_was_bought(
     assert placed["reference"] in text_
     assert text_.count("Seat ") == 2
     assert "$50.00" in text_  # two seats at $25
-    # The deadline is the API's rule: 24 hours before the event.
-    assert "until Mon 31 May 2027, 19:00 UTC" in text_
+    # The deadline is the API's rule, 24 hours before the event (19:00 UTC on
+    # 1 June), in the venue's time: the default, Utah, in daylight time.
+    assert "until Mon 31 May 2027, 1:00 PM MDT" in text_
 
 
 def test_a_cancelled_order_gets_a_cancellation_email(

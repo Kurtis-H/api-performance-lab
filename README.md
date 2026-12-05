@@ -179,12 +179,19 @@ docs/           one write-up per problem, plus findings.md, testing-login.md and
 An event is either one block of seats at one price (`seats` and `price_cents`, row `S`) or a venue layout: up to 4 `sections` front to back, each a price tier with up to 6 rows of up to 40 seats.
 
 ```json
-{"name": "Jazz night", "venue": "The Grand", "starts_at": "2027-03-01T19:00:00Z",
+{"name": "Jazz night", "venue": "The Grand", "starts_at": "2027-03-02T02:00:00Z",
+ "time_zone": "America/Denver",
  "sections": [{"name": "Orchestra", "rows": 4, "seats_per_row": 20, "price_cents": 9000},
               {"name": "Balcony",   "rows": 3, "seats_per_row": 16, "price_cents": 4500}]}
 ```
 
 Rows are lettered on across sections (Orchestra A to D, Balcony E to G), skipping I and O, so a label like `E-7` names one seat. Every seat comes back with its `section`, `row` and `number`. The limits are set so that every layout the spec allows fits, which keeps the OpenAPI spec the whole contract: Schemathesis found the first version accepting bodies in the spec that the API then refused. Seats from before layouts are migrated in place at startup, with row and number read back out of their labels.
+
+## Time zones
+
+`starts_at` is an instant, sent in UTC. Shown in the viewer's own zone, a 7 PM show in Utah read as 9 PM to a buyer in New York, with nothing to say which zone it was. Every event now has its venue's `time_zone` (one of the 7 US IANA zones, `America/Denver` unless set), the apps show times in it with the zone named, and the receipt prints its cancellation deadline the same way, such as `Mon 31 May 2027, 1:00 PM MDT` (it said `19:00 UTC`).
+
+`tests/api/test_time_zones.py` checks both sides of each daylight saving change (2:30 AM on 14 March 2027 never happens; 1:30 AM on 7 November happens twice, MDT then MST), that a deadline 24 hours before a Sunday event after the spring change is 6 PM on Saturday rather than 7, and that upgrading keeps every existing event unchanged and gives it the default zone. The column is added with a constant default, which Postgres stores in the catalog without rewriting the table.
 
 ## Seat holds
 
