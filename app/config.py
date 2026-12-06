@@ -76,6 +76,8 @@ class Settings:
     max_seats_per_buyer_per_event: int = 10
     # How long a seat hold lasts before the seats are free again.
     hold_seconds: int = 600
+    # How long a waitlist offer holds a released seat for the buyer next in line.
+    waitlist_offer_seconds: int = 600
     # However often a buyer renews, their holds on one event end this long
     # after their first hold, and then they can't hold seats for that event
     # for the cooling-off time (pentest BP-09). 0 turns the limit off.
@@ -165,6 +167,7 @@ class Settings:
             auth_failures_per_minute=_int_env("AUTH_FAILURES_PER_MINUTE", 30),
             max_seats_per_buyer_per_event=_int_env("MAX_SEATS_PER_BUYER", 10),
             hold_seconds=_int_env("HOLD_SECONDS", 600),
+            waitlist_offer_seconds=_int_env("WAITLIST_OFFER_SECONDS", 600),
             hold_max_seconds=_int_env("HOLD_MAX_SECONDS", 1200),
             hold_cooldown_seconds=_int_env("HOLD_COOLDOWN_SECONDS", 600),
             promo_failures_per_window=_int_env("PROMO_FAILURES_PER_WINDOW", 5),
