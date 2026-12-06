@@ -29,6 +29,23 @@ WAITLIST_ENDED = Counter("waitlist_ended_total", "Waitlist offers that ended", [
 _LOCK_SPACE = 4_207
 
 
+def lines_for_seats(session: Session, seat_ids: list[int]) -> list[int]:
+    """The events these seats belong to that have a line: one query, for the hot paths."""
+    if not seat_ids:
+        return []
+    return list(
+        session.scalars(
+            text(
+                "SELECT DISTINCT s.event_id FROM seats s "
+                "WHERE s.id = ANY(:seats) AND EXISTS (SELECT 1 FROM waitlist_entries w "
+                "  WHERE w.event_id = s.event_id AND w.status IN ('waiting', 'offered')) "
+                "ORDER BY s.event_id"
+            ),
+            {"seats": sorted(set(seat_ids))},
+        )
+    )
+
+
 def has_line(session: Session, event_ids: list[int]) -> list[int]:
     """The events among these that have buyers waiting or holding an offer."""
     if not event_ids:

@@ -247,10 +247,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         session.commit()
 
     def _settle_waitlists(session: Session, seat_ids: list[int]) -> None:
-        events = session.scalars(
-            select(Seat.event_id).where(Seat.id.in_(seat_ids)).distinct()
-        ).all()
-        for event_id in waitlist_core.has_line(session, list(events)):
+        for event_id in waitlist_core.lines_for_seats(session, seat_ids):
             waitlist_core.advance(session, event_id, settings.waitlist_offer_seconds)
 
     @app.post(
