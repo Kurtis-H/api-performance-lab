@@ -44,7 +44,12 @@ jobs:
       - name: Start the API on localhost, seeded with demo keys
         run: |
           python -m app.seed --events 5 --seats 20 --users 20 --demo-keys
-          nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          # No rate limit for the scan. ZAP's SQL injection check (40018)
+          # compares answers to near-identical requests, and a 429 partway
+          # through a probe looks like a difference SQL made: it flagged
+          # /admin/events and /admin/promo-codes twice, both on 429s. The rate
+          # limits have their own tests (tests/api/test_security.py).
+          RATE_LIMIT_PER_MINUTE=100000 nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8000/health && exit 0; sleep 1; done
           cat api.log; exit 1
       - name: ZAP API scan (rules and triage in .zap/rules.tsv)
