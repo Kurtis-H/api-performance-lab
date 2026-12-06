@@ -72,15 +72,18 @@ def test_you_cant_join_while_seats_are_on_sale(client: httpx.Client, new_event, 
 def test_buyers_wait_in_the_order_they_joined(client: httpx.Client, sold_out, users) -> None:
     event_id, _, _, _ = sold_out
     first, second = users.key(), users.key()
-    assert join(client, first, event_id).json() == {
+    first_join = join(client, first, event_id)
+    assert first_join.json() == {
         "event_id": event_id,
         "status": "waiting",
         "position": 1,
         "offer": None,
     }
-    assert join(client, second, event_id).json()["position"] == 2
+    second_join = join(client, second, event_id)
+    assert second_join.json()["position"] == 2
     # Joining again keeps your place.
-    assert join(client, first, event_id).json()["position"] == 1
+    again = join(client, first, event_id)
+    assert again.json()["position"] == 1
 
 
 def test_a_cancelled_seat_is_offered_to_the_front_of_the_line(
@@ -91,7 +94,8 @@ def test_a_cancelled_seat_is_offered_to_the_front_of_the_line(
     join(client, first, event_id)
     join(client, second, event_id)
 
-    assert client.post(f"/orders/{orders[0]}/cancel", headers=h(owner)).status_code == 200
+    cancelled = client.post(f"/orders/{orders[0]}/cancel", headers=h(owner))
+    assert cancelled.status_code == 200
 
     # Offered by the cancellation itself, before anyone asks: read straight
     # from the database, as anything through the API would settle the line.
@@ -148,7 +152,8 @@ def test_turning_down_an_offer_passes_it_on(client: httpx.Client, sold_out, user
     join(client, second, event_id)
     client.post(f"/orders/{orders[0]}/cancel", headers=h(owner))
 
-    assert client.delete(f"/events/{event_id}/waitlist", headers=h(first)).status_code == 204
+    left = client.delete(f"/events/{event_id}/waitlist", headers=h(first))
+    assert left.status_code == 204
 
     assert state(client, first, event_id)["status"] == "left"
     assert state(client, second, event_id)["offer"]["seat_id"] == seats[0]
@@ -161,7 +166,8 @@ def test_leaving_and_rejoining_goes_to_the_back(client: httpx.Client, sold_out, 
     join(client, second, event_id)
     client.delete(f"/events/{event_id}/waitlist", headers=h(first))
 
-    assert join(client, first, event_id).json()["position"] == 2
+    rejoined = join(client, first, event_id)
+    assert rejoined.json()["position"] == 2
 
 
 def test_an_expired_ordinary_hold_reaches_the_line_before_a_stranger(
@@ -170,13 +176,10 @@ def test_an_expired_ordinary_hold_reaches_the_line_before_a_stranger(
     """A seat held, not bought, comes back when the hold runs out. The line gets it first."""
     event_id, seats = new_event(seats=1)
     holder, waiting, stranger = users.key(), users.key(), users.key()
-    assert (
-        client.put(
-            f"/events/{event_id}/hold", headers=h(holder), json={"seat_ids": seats}
-        ).status_code
-        == 200
-    )
-    assert join(client, waiting, event_id).status_code == 200  # the only seat is held
+    held = client.put(f"/events/{event_id}/hold", headers=h(holder), json={"seat_ids": seats})
+    assert held.status_code == 200
+    joined = join(client, waiting, event_id)
+    assert joined.status_code == 200  # the only seat is held
 
     time_passes(engine, event_id, 1201)
 
@@ -195,7 +198,8 @@ def test_many_cancellations_at_once_go_to_the_line_in_order(
     orders = [buy(client, owner, [seat])["id"] for owner, seat in zip(owners, seats, strict=True)]
     line = [users.key() for _ in range(9)]
     for key in line:
-        assert join(client, key, event_id).status_code == 200
+        joined = join(client, key, event_id)
+        assert joined.status_code == 200
 
     def cancel(i: int) -> int:
         return client.post(f"/orders/{orders[i]}/cancel", headers=h(owners[i])).status_code
