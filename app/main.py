@@ -27,6 +27,7 @@ from starlette.routing import Match
 
 from app import auth, mail, tracing, webhooks
 from app import flags as feature_flags
+from app import waitlist as waitlist_core
 from app.api_common import (
     AUTH_THROTTLED,
     DATABASE_UNAVAILABLE_ERRORS,
@@ -63,7 +64,7 @@ from app.db import (
 from app.keys import hash_key
 from app.ratelimit import RateLimiter
 from app.routes import auth as auth_routes
-from app.routes import catalog, chat, events, holds, ops, orders, support
+from app.routes import catalog, chat, events, holds, ops, orders, support, waitlist
 from app.routes import flags as flag_routes
 from app.routes import webhooks as webhook_routes
 from app.schemas import (
@@ -397,6 +398,10 @@ def create_app(
                 select(Seat.id).where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update()
             )
             session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="available"))
+            # Seats back on sale go to the waitlist first, in this transaction,
+            # before anyone browsing can take them.
+            for event_id in waitlist_core.lines_for_seats(session, seat_ids):
+                waitlist_core.advance(session, event_id, settings.waitlist_offer_seconds)
         returned: dict[int, int] = {}
         for line in parts.products:
             returned[line.product_id] = returned.get(line.product_id, 0) + line.quantity
@@ -477,6 +482,7 @@ def create_app(
     catalog.add_routes(app, context)
     holds.add_routes(app, context)
     webhook_routes.add_routes(app, context)
+    waitlist.add_routes(app, context)
     support.add_routes(app, context)
     chat.add_routes(app, context)
 

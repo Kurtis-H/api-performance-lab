@@ -266,6 +266,24 @@ class WebhookDeliveryOut(BaseModel):
     last_error: str | None
 
 
+class WaitlistOffer(BaseModel):
+    seat_id: int
+    seat_label: str = Field(description="Such as R4-12.")
+    expires_at: datetime = Field(description="Buy it with POST /orders before then.")
+
+
+class WaitlistOut(BaseModel):
+    event_id: int
+    status: Literal["waiting", "offered", "bought", "expired", "left"] = Field(
+        description="waiting for a seat; offered one (held for you, see offer); or how "
+        "your last place in line ended."
+    )
+    position: int | None = Field(
+        None, description="While waiting: 1 means you're next. Null otherwise."
+    )
+    offer: WaitlistOffer | None = None
+
+
 class ProductOut(BaseModel):
     id: int
     event_id: int | None = Field(description="The event this is an add-on for; null for merch.")

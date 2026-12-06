@@ -71,6 +71,7 @@ Thirteen of the sixteen don't show up in a normal load test at all. Each page ex
 | Security | pytest | OWASP API Top 10: broken object-level auth, auth, mass assignment, rate limits, admin-only functions, bad input |
 | Authorization matrix | pytest | Every route, as every role (anonymous, wrong key, wrong token, buyer, another buyer, support, admin), against one written policy. A new route without a rule fails the build. See [docs/authorization.md](docs/authorization.md). |
 | Webhooks | pytest | Signed partner webhooks from an outbox: retries, replay protection, and SSRF defences (public addresses only, checked at send time, pinned against DNS rebinding). See [docs/webhooks.md](docs/webhooks.md). |
+| Waitlist | pytest | Released seats go to sold-out events' waitlists in order, with offers that expire, fair under concurrent cancellations. See [docs/waitlist.md](docs/waitlist.md). |
 | Contract and fuzzing | [Schemathesis](https://schemathesis.readthedocs.io/) | Every response matches the OpenAPI spec, for generated valid *and* invalid requests |
 | Sign-in | pytest (`tests/api/test_auth.py`, 41 tests) | Functional, happy path, negative, and security cases for email and password sign-in. See [Sign in](#sign-in) |
 | Card checkout | pytest (`tests/api/test_payments.py`), Schemathesis, Postman, k6 | Test cards only; every decline and refusal says why; shipping rules; the card number is never stored or echoed; card testing is cut off. See [Card checkout](#card-checkout) |

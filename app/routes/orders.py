@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import payments, shop, webhooks
+from app import waitlist as waitlist_core
 from app.api_common import (
     AUTH_RESPONSES,
     BAD_BODY,
@@ -245,6 +246,10 @@ def add_routes(app: FastAPI, c: Context) -> None:
         )
         session.commit()
 
+    def _settle_waitlists(session: Session, seat_ids: list[int]) -> None:
+        for event_id in waitlist_core.lines_for_seats(session, seat_ids):
+            waitlist_core.advance(session, event_id, settings.waitlist_offer_seconds)
+
     @app.post(
         "/orders",
         status_code=201,
@@ -331,6 +336,10 @@ def add_routes(app: FastAPI, c: Context) -> None:
             # comes with the seats (a join, not a query of its own).
             starts: dict[int, datetime] = {}
             with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
+            if seat_ids:
+                # A seat back on sale goes to the waitlist before this buyer
+                # can take it (app/waitlist.py), unless this buyer is next.
+                _settle_waitlists(session, seat_ids)
             if seat_ids and settings.has("race"):
                 # Problem: race. Read without locking, check, do slow work, then
                 # write unconditionally. Two buyers can both pass the check.
