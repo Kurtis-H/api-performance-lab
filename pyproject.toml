@@ -103,5 +103,5 @@ tests_dir = [
 pytest_add_cli_args_test_selection = [
     "tests/unit/", "tests/api/test_payments.py", "tests/api/test_email.py", "tests/api/test_signup.py"
 ]
-also_copy = ["scripts", "perf"]
+also_copy = ["scripts", "perf", "evals"]
 
