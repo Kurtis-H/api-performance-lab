@@ -83,6 +83,31 @@ jobs:
           # Nothing leaves CI: no upload to oasdiff.com, no PR comment.
           review: "false"
           github-token: ""
+      # The check must fail on a real break: drop a field every app reads
+      # (an event's venue) from a copy of the base and expect oasdiff to refuse it.
+      - name: Make a copy of the base with a field removed
+        run: |
+          python - <<'PY'
+          import json
+          spec = json.load(open("base.json"))
+          del spec["components"]["schemas"]["EventOut"]["properties"]["venue"]
+          spec["components"]["schemas"]["EventOut"]["required"].remove("venue")
+          json.dump(spec, open("broken.json", "w"))
+          PY
+      - id: prove
+        continue-on-error: true
+        uses: oasdiff/oasdiff-action/breaking@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
+        with:
+          base: base.json
+          revision: broken.json
+          fail-on: ERR
+          review: "false"
+          github-token: ""
+      - name: The check catches a removed field
+        if: steps.prove.outcome != 'failure'
+        run: |
+          echo "::error::oasdiff passed a spec with EventOut.venue removed"
+          exit 1
 
   # Test impact analysis (scripts/impact.py, docs/test-impact.md). On main: record
   # which tests run which lines of app code. On a pull request: run first only the
