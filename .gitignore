@@ -16,3 +16,6 @@ junit.xml
 
 # API keys issued by `python -m app.seed --random-keys`
 seed-keys.json
+
+# Mutation testing (mutmut)
+mutants/

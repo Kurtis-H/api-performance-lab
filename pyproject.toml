@@ -39,6 +39,7 @@ dev = [
     "ruff>=0.5",
     "pip-audit>=2.7",
     "aiosmtpd>=1.4",
+    "mutmut>=3.10.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -74,6 +75,7 @@ omit = ["app/seed.py"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+extend-exclude = ["mutants"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "S"]
@@ -90,3 +92,16 @@ warn_unused_ignores = true
 disallow_untyped_defs = true
 ignore_missing_imports = true
 files = ["app", "perf"]
+
+# Mutation testing (docs/mutation-testing.md): card checks, references and
+# receipts, against the tests that exercise them. CI runs it weekly and on demand.
+[tool.mutmut]
+paths_to_mutate = ["app/payments.py", "app/reference.py", "app/mail.py"]
+tests_dir = [
+    "tests/unit/", "tests/api/test_payments.py", "tests/api/test_email.py", "tests/api/test_signup.py"
+]
+pytest_add_cli_args_test_selection = [
+    "tests/unit/", "tests/api/test_payments.py", "tests/api/test_email.py", "tests/api/test_signup.py"
+]
+also_copy = ["scripts", "perf"]
+

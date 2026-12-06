@@ -219,6 +219,10 @@ The API migrates its schema on start, and a restart used to run every migration 
 
 `scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three planted bugs the full pytest suite missed: two were real test gaps, now closed, and one is caught by CI's `prove_problems.py` instead. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
 
+## Mutation testing
+
+[mutmut](https://github.com/boxed/mutmut) changes the card checks, order references and email code one small edit at a time and runs their tests against each change; a change no test notices is a gap. A weekly and per-PR workflow fails below a 95% score (482 of 499 killed; the rest can't change behavior, such as an email header in another case). The first run found that a card's `repr` could show 12 digits of the number and still pass its test, and that the email sender's loop could be broken three ways unnoticed. See [docs/mutation-testing.md](docs/mutation-testing.md).
+
 ## Shop and promo codes
 
 Besides seats, the API sells add-ons for an event (parking, drink vouchers, a program) and merch (a T-shirt, a poster, a tote bag), with optional limited stock and a per-order maximum. One order can have seats, products or both, and one promo code.
