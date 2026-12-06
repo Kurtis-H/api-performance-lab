@@ -70,7 +70,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
             # the table; the query plan gate, perf/plans.py, caught it.)
             result = session.execute(
                 text(
-                    "SELECT e.id, e.name, e.venue, e.starts_at, "
+                    "SELECT e.id, e.name, e.venue, e.starts_at, e.time_zone, "
                     "       (SELECT count(*) FROM seats s "
                     "         WHERE s.event_id = e.id AND s.status = 'available') "
                     "     - (SELECT count(*) FROM seat_holds h "
@@ -87,6 +87,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
                     name=r.name,
                     venue=r.venue,
                     starts_at=r.starts_at,
+                    time_zone=r.time_zone,
                     available_seats=r.available,
                 )
                 for r in result
@@ -218,7 +219,9 @@ def add_routes(app: FastAPI, c: Context) -> None:
         _admin: Annotated[AuthUser, Depends(admin_user)],
         session: SessionDep,
     ) -> EventCreated:
-        event = Event(name=body.name, venue=body.venue, starts_at=body.starts_at)
+        event = Event(
+            name=body.name, venue=body.venue, starts_at=body.starts_at, time_zone=body.time_zone
+        )
         session.add(event)
         session.flush()
         layout = _layout(body)

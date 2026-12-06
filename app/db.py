@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Callable
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import (
     BigInteger,
@@ -23,6 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 SEAT_LOOKUP_INDEX = "ix_seats_event_status"
+# Events made before venues had a time zone are in Utah, where the seed venues are.
+DEFAULT_TIME_ZONE: Final = "America/Denver"
 
 
 class Base(DeclarativeBase):
@@ -108,6 +111,11 @@ class Event(Base):
     name: Mapped[str] = mapped_column(String(200))
     venue: Mapped[str] = mapped_column(String(200))
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Where the venue is, as an IANA name: starts_at is shown in the venue's
+    # time, so a buyer in another zone sees the time printed on the ticket.
+    time_zone: Mapped[str] = mapped_column(
+        String(64), default=DEFAULT_TIME_ZONE, server_default=DEFAULT_TIME_ZONE
+    )
 
 
 class Seat(Base):
@@ -557,6 +565,18 @@ def _add_payments(engine: Engine) -> None:
         )
 
 
+def _add_event_time_zones(engine: Engine) -> None:
+    """The venue's time zone. A constant default is a catalog-only change in
+    Postgres 11+: no table rewrite, so it's quick even on a big events table."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS time_zone VARCHAR(64) "
+                f"NOT NULL DEFAULT '{DEFAULT_TIME_ZONE}'"
+            )
+        )
+
+
 # A migration that can't get its lock in time fails the start instead of waiting:
 # while an ALTER TABLE waits for a lock, every query on that table queues behind
 # it. The old version keeps serving, and the start is retried.
@@ -576,6 +596,7 @@ MIGRATIONS: list[tuple[str, Callable[[Engine], None]]] = [
     ("email outbox", _add_email_outbox),
     ("passwords", _add_passwords),
     ("payments", _add_payments),
+    ("event time zones", _add_event_time_zones),
 ]
 
 

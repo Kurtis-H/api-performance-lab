@@ -34,6 +34,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email_lower ON users (lower(email)) W
 -- migration: payments
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_brand VARCHAR(20), ADD COLUMN IF NOT EXISTS payment_last4 VARCHAR(4), ADD COLUMN IF NOT EXISTS payment_charge_id VARCHAR(40), ADD COLUMN IF NOT EXISTS ship_name VARCHAR(100), ADD COLUMN IF NOT EXISTS ship_line1 VARCHAR(100), ADD COLUMN IF NOT EXISTS ship_line2 VARCHAR(100), ADD COLUMN IF NOT EXISTS ship_city VARCHAR(60), ADD COLUMN IF NOT EXISTS ship_state VARCHAR(2), ADD COLUMN IF NOT EXISTS ship_postal_code VARCHAR(10), ADD COLUMN IF NOT EXISTS ship_country VARCHAR(2);
 
+-- migration: event time zones
+ALTER TABLE events ADD COLUMN IF NOT EXISTS time_zone VARCHAR(64) NOT NULL DEFAULT 'America/Denver';
+
 -- migration: seat index
 DROP INDEX CONCURRENTLY IF EXISTS ix_seats_event_status;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_seats_event_status ON seats (event_id, status, id);

@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic.json_schema import JsonDict
 
+from app.db import DEFAULT_TIME_ZONE
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -18,6 +20,8 @@ class EventOut(BaseModel):
     name: str
     venue: str
     starts_at: datetime
+    # The venue's IANA time zone, such as America/Denver: show starts_at in it.
+    time_zone: str
     available_seats: int
 
 
@@ -83,6 +87,20 @@ def _require_text(value: object) -> object:
 
 
 IsoDateTime = Annotated[datetime, BeforeValidator(_require_text)]
+
+
+# Where a venue is. The app sells US events (shipping and addresses are US-only),
+# so the zones are the US ones, by their IANA names. A closed list keeps the
+# OpenAPI schema exact: anything it allows, the API accepts.
+TimeZoneName = Literal[
+    "America/New_York",
+    "America/Chicago",
+    "America/Denver",
+    "America/Phoenix",
+    "America/Los_Angeles",
+    "America/Anchorage",
+    "Pacific/Honolulu",
+]
 
 
 PromoCodeText = Annotated[str, Field(pattern=r"^[A-Za-z0-9-]{3,20}$")]
@@ -427,6 +445,7 @@ class SimpleEventIn(StrictModel):
     name: SafeText
     venue: SafeText
     starts_at: IsoDateTime
+    time_zone: TimeZoneName = DEFAULT_TIME_ZONE
     seats: Annotated[int, Field(ge=1, le=MAX_SEATS_PER_EVENT), WholeNumber]
     price_cents: Price
 
@@ -441,6 +460,7 @@ class LayoutEventIn(StrictModel):
     name: SafeText
     venue: SafeText
     starts_at: IsoDateTime
+    time_zone: TimeZoneName = DEFAULT_TIME_ZONE
     sections: Annotated[list[SectionIn], Field(min_length=1, max_length=MAX_SECTIONS)]
 
 
