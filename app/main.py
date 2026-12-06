@@ -256,6 +256,12 @@ def create_app(
             # A response to an authenticated request is that buyer's data: never
             # let a browser or a shared proxy keep a copy (pentest BP-08).
             response.headers["Cache-Control"] = "no-store"
+        # Found by the ZAP scan (DAST): a browser shouldn't guess a response's
+        # type from its bytes, and no other site should be able to load these
+        # responses as an image or script (the apps read them with fetch, which
+        # CORS governs instead).
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         return response
 
     def get_session() -> Iterator[Session]:

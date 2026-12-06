@@ -230,6 +230,10 @@ The API migrates its schema on start, and a restart used to run every migration 
 
 `tests/api/test_no_pii.py` runs a whole session through the API (a card checkout approved, declined and malformed in each field, a password sign-up and wrong logins, bad keys, support and admin lookups) with every logger at DEBUG and spans recorded in memory, then searches every log record, span attribute and event, and error body for the card number, its middle digits, the CVC, the password, the email, the street, and every API key used. The last four digits are allowed. Removing the handler that strips sent values from 422 answers makes it fail.
 
+## DAST: OWASP ZAP
+
+`.github/workflows/dast.yml` runs ZAP's API scan against the running API on every pull request and weekly: it reads the OpenAPI spec, calls every operation (with a buyer's key, so authenticated routes are covered) and runs ZAP's passive and active rules. Any alert not triaged in [`.zap/rules.tsv`](.zap/rules.tsv) fails the build. The first scan found responses without `X-Content-Type-Options: nosniff` or `Cross-Origin-Resource-Policy`; every response now has both (`tests/api/test_security_headers.py`). Its "PII disclosure" alert was the public test card numbers in the API's own docs, and is triaged with that reason.
+
 ## Backward compatibility
 
 Phones keep old versions of the mobile apps, so the API may add but never take away. Every pull request exports its OpenAPI spec and its base's (`scripts/export_openapi.py`, no server or database needed) and [oasdiff](https://github.com/oasdiff/oasdiff) fails the build on a removed endpoint, field or enum value, a field made required, or a changed type. The Pact contracts check the narrower set of fields the apps actually use. See [docs/compatibility.md](docs/compatibility.md).
