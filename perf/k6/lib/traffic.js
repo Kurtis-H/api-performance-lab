@@ -261,7 +261,8 @@ const BUDGETS = {
   "GET /events/{id}/seats": { p95: 200, queries: 3 },
   "GET /events/{id}/products": { p95: 200, queries: 2 },
   "GET /events/{id}/stats": { p95: 500, queries: 4 },
-  "POST /orders": { p95: 500, queries: 8 },
+  // +1 for the webhook outbox row, written in the order's own transaction.
+  "POST /orders": { p95: 500, queries: 9 },
   "PUT /events/{id}/hold": { p95: 500, queries: 9 },
   "GET /events/{id}/hold": { p95: 200, queries: 3 },
   "DELETE /events/{id}/hold": { p95: 200, queries: 3 },
@@ -269,8 +270,8 @@ const BUDGETS = {
   "POST /quote": { p95: 300, queries: 3 },
   // 2 more than before card checkout moved the payment out of the locks: the
   // product and promo rows are locked again after paying (see orders.py).
-  "POST /orders (shop)": { p95: 500, queries: 9 },
-  "POST /orders/{id}/cancel": { p95: 500, queries: 8 },
+  "POST /orders (shop)": { p95: 500, queries: 10 },
+  "POST /orders/{id}/cancel": { p95: 500, queries: 9 },
   "GET /orders": { p95: 300, queries: 4 },
   "GET /support/orders/{reference}": { p95: 300, queries: 5 },
   "POST /chat": { p95: 300, queries: 5 },

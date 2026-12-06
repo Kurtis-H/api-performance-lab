@@ -99,6 +99,9 @@ class Settings:
     # How long a sign-up link works.
     signup_link_hours: int = 24
     mail_interval_seconds: float = 2.0
+    webhook_interval_seconds: float = 2.0
+    # Lets webhooks go to http:// and private addresses. Tests and local demos only.
+    webhook_allow_private: bool = False
     # Tracing (app/tracing.py): OTLP over HTTP to this collector, such as
     # http://jaeger:4318. Empty turns tracing off.
     otlp_endpoint: str = ""
@@ -178,6 +181,8 @@ class Settings:
             ),
             signup_link_hours=_int_env("SIGNUP_LINK_HOURS", 24),
             mail_interval_seconds=_float_env("MAIL_INTERVAL_SECONDS", 2.0),
+            webhook_interval_seconds=_float_env("WEBHOOK_INTERVAL_SECONDS", 2.0),
+            webhook_allow_private=os.environ.get("WEBHOOK_ALLOW_PRIVATE", "") == "1",
             otlp_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             flags_refresh_seconds=_float_env("FLAGS_REFRESH_SECONDS", 5.0),
             password_hash_memory_kib=_int_env("PASSWORD_HASH_MEMORY_KIB", 19456),

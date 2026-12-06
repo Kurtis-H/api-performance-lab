@@ -75,6 +75,10 @@ POLICY: dict[tuple[str, str], Access] = {
     ("GET", "/admin/flags"): Access.ADMIN,
     ("PUT", "/admin/flags/{name}"): Access.ADMIN,
     ("GET", "/admin/support-audit"): Access.ADMIN,
+    ("POST", "/admin/webhooks"): Access.ADMIN,
+    ("GET", "/admin/webhooks"): Access.ADMIN,
+    ("DELETE", "/admin/webhooks/{webhook_id}"): Access.ADMIN,
+    ("GET", "/admin/webhooks/{webhook_id}/deliveries"): Access.ADMIN,
 }
 
 # Ids that point at nothing, so an allowed probe finds nothing to change.
@@ -84,6 +88,7 @@ NOTHING = {
     "reference": "BK-2222-2222",
     "buyer_id": "999999",
     "name": "authz-probe-no-such-flag",
+    "webhook_id": "999999",
 }
 PROBE_BODY = {"authz_probe": True}  # every write model forbids unknown fields
 

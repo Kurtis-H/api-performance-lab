@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from app import auth, mail, tracing
+from app import auth, mail, tracing, webhooks
 from app import flags as feature_flags
 from app.api_common import (
     AUTH_THROTTLED,
@@ -65,6 +65,7 @@ from app.ratelimit import RateLimiter
 from app.routes import auth as auth_routes
 from app.routes import catalog, chat, events, holds, ops, orders, support
 from app.routes import flags as flag_routes
+from app.routes import webhooks as webhook_routes
 from app.schemas import (
     EventStats,
 )
@@ -140,7 +141,14 @@ def create_app(
         )
         if sender is not None:
             sender.start()
+        dispatcher = webhooks.Dispatcher(
+            engine,
+            interval=settings.webhook_interval_seconds,
+            allow_private=settings.webhook_allow_private,
+        )
+        dispatcher.start()
         yield
+        dispatcher.stop()
         if sender is not None:
             sender.stop()
         flags.stop()
@@ -418,6 +426,13 @@ def create_app(
         order.cancelled_at = datetime.now(UTC)
         order.refund_cents = order.total_cents
         REFUNDS.inc()
+        # Partners hear about it in this transaction's outbox (app/webhooks.py).
+        webhooks.enqueue(
+            session,
+            "order.cancelled",
+            webhooks.order_data(order, len(parts.items), len(parts.products))
+            | {"refund_cents": order.refund_cents},
+        )
         return parts
 
     def lock_order(session: Session, *conditions: Any) -> Order | None:
@@ -461,6 +476,7 @@ def create_app(
     flag_routes.add_routes(app, context)
     catalog.add_routes(app, context)
     holds.add_routes(app, context)
+    webhook_routes.add_routes(app, context)
     support.add_routes(app, context)
     chat.add_routes(app, context)
 
