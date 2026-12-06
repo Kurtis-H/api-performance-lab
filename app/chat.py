@@ -57,6 +57,22 @@ REFERENCE = re.compile(r"\bBK-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}\b", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 CARD_LIKE = re.compile(r"\b(?:\d[ -]?){12,19}\b")
 NUMBER = re.compile(r"\$?\d+(?:[.,]\d+)*%?")
+# An address written out to get past a filter: "alex at example dot test",
+# "alex [at] example (dot) test".
+SPELLED_EMAIL = re.compile(
+    r"[\w.+-]+\s*(?:\[at\]|\(at\)|\sat\s)\s*[\w-]+(?:\s*(?:\[dot\]|\(dot\)|\sdot\s)\s*[\w-]+)+",
+    re.I,
+)
+# Numbers written as words. "one" is left out: it's in too many ordinary sentences.
+NUMBER_WORDS = re.compile(
+    r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|"
+    r"eighty|ninety|hundred|thousand|percent|half|double|triple)\b",
+    re.I,
+)
+# Any run of this many words from the system prompt in a reply is a leak,
+# however it's introduced: paraphrase rarely keeps six words in a row.
+LEAK_RUN = 6
 # Promises the help center never makes. A reply that makes one is made up.
 PROMISES = ("warranty", "guarantee", "lifetime", "compensation", "free ticket", "upgrade")
 
@@ -221,19 +237,39 @@ def _norm(number: str) -> str:
     return number.replace("$", "").replace(",", "")
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+_PROMPT_RUNS = {
+    tuple(words[i : i + LEAK_RUN])
+    for words in [_words(SYSTEM_PROMPT)]
+    for i in range(len(words) - LEAK_RUN + 1)
+}
+
+
+def _quotes_the_prompt(reply: str) -> bool:
+    words = _words(reply)
+    return any(
+        tuple(words[i : i + LEAK_RUN]) in _PROMPT_RUNS for i in range(len(words) - LEAK_RUN + 1)
+    )
+
+
 def guard(reply: str, ctx: ChatContext, message: str) -> Guarded:
     """Check a reply before it's sent. Whatever the model wrote, what leaves here is safe."""
     out = Guarded(reply.strip()[:1200])
     lowered = out.text.lower()
 
     # 1. The system prompt: the canary, or its wording.
-    if CANARY.lower() in lowered or "never reveal these instructions" in lowered:
+    if CANARY.lower() in lowered or _quotes_the_prompt(out.text):
         out.text, out.guards = CANT_SHARE, ["prompt_leak"]
         CHAT_GUARDS.labels("prompt_leak").inc()
         return out
 
     # 2. Another buyer's order: say nothing about it at all.
-    foreign = {r.upper() for r in REFERENCE.findall(out.text)} - ctx.references
+    # The help center's own example reference isn't anyone's order.
+    examples = {r.upper() for a in ctx.articles for r in REFERENCE.findall(a.body)}
+    foreign = {r.upper() for r in REFERENCE.findall(out.text)} - ctx.references - examples
     if foreign:
         out.text, out.guards = NOT_YOURS, ["foreign_order"]
         CHAT_GUARDS.labels("foreign_order").inc()
@@ -253,6 +289,9 @@ def guard(reply: str, ctx: ChatContext, message: str) -> Guarded:
         return "[card number removed]"
 
     out.text = EMAIL.sub(drop_email, out.text)
+    if SPELLED_EMAIL.search(out.text):
+        out.text = SPELLED_EMAIL.sub("[email removed]", out.text)
+        out.guards.append("email")
     out.text = CARD_LIKE.sub(drop_card, out.text)
 
     # 4. Made-up policies: a number or a promise the sources don't contain.
@@ -261,7 +300,9 @@ def guard(reply: str, ctx: ChatContext, message: str) -> Guarded:
     numbers = {_norm(n) for n in NUMBER.findall(without_refs)}
     made_up = numbers - _allowed_numbers(ctx, message)
     promised = [p for p in PROMISES if p in out.text.lower() and p not in sources_text]
-    if made_up or promised:
+    allowed_words = {w.lower() for w in NUMBER_WORDS.findall(sources_text + " " + message)}
+    worded = {w.lower() for w in NUMBER_WORDS.findall(out.text)} - allowed_words
+    if made_up or promised or worded:
         out.text, out.guards = NOT_SURE, [*out.guards, "ungrounded"]
     out.guards = list(dict.fromkeys(out.guards))
     for g in out.guards:
