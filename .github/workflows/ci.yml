@@ -48,6 +48,42 @@ jobs:
       - name: Dependency audit
         run: pip-audit --skip-editable
 
+  # Apps already on phones can't be updated with the API: a pull request may add
+  # to the spec but not take away. oasdiff compares this change's OpenAPI spec
+  # with its base and fails on a removed endpoint, field or enum value, a field
+  # made required, or a changed type (docs/compatibility.md).
+  openapi-compat:
+    name: No breaking API changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e .
+      - name: The spec of this change, and of its base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python scripts/export_openapi.py revision.json
+          git worktree add ../base "$BASE_SHA"
+          # A base from before the exporter existed gets this change's copy of it,
+          # run inside the base so it reads the base's code.
+          [ -f ../base/scripts/export_openapi.py ] || cp scripts/export_openapi.py ../base/scripts/
+          (cd ../base && pip install -q -e . && python scripts/export_openapi.py "$GITHUB_WORKSPACE/base.json")
+      - uses: oasdiff/oasdiff-action/breaking@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
+        with:
+          base: base.json
+          revision: revision.json
+          fail-on: ERR
+          # Nothing leaves CI: no upload to oasdiff.com, no PR comment.
+          review: "false"
+          github-token: ""
+
   # Test impact analysis (scripts/impact.py, docs/test-impact.md). On main: record
   # which tests run which lines of app code. On a pull request: run first only the
   # tests its diff can affect, for a fast answer. The full suite above still runs

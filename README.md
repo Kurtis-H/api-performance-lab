@@ -219,6 +219,10 @@ The API migrates its schema on start, and a restart used to run every migration 
 
 `scripts/impact.py` maps every test to the lines of app code it runs (coverage with per-test contexts, so lines the in-process server runs count for the test that sent the request), then picks only the tests a diff can affect. Anything it can't see into, such as `conftest.py`, dependencies or a module-level change, selects every test. To check it, `scripts/impact_eval.py` planted 15 random bugs: the selection caught all 15, in 95 seconds against 1,118 for the full suite. It also found three planted bugs the full pytest suite missed: two were real test gaps, now closed, and one is caught by CI's `prove_problems.py` instead. On main CI builds the map; on pull requests it runs the impacted tests first. See [docs/test-impact.md](docs/test-impact.md).
 
+## Backward compatibility
+
+Phones keep old versions of the mobile apps, so the API may add but never take away. Every pull request exports its OpenAPI spec and its base's (`scripts/export_openapi.py`, no server or database needed) and [oasdiff](https://github.com/oasdiff/oasdiff) fails the build on a removed endpoint, field or enum value, a field made required, or a changed type. The Pact contracts check the narrower set of fields the apps actually use. See [docs/compatibility.md](docs/compatibility.md).
+
 ## Shop and promo codes
 
 Besides seats, the API sells add-ons for an event (parking, drink vouchers, a program) and merch (a T-shirt, a poster, a tote bag), with optional limited stock and a per-order maximum. One order can have seats, products or both, and one promo code.
