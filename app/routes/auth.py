@@ -115,6 +115,17 @@ def add_routes(app: FastAPI, c: Context) -> None:
             raise HTTPException(401, "Sign in first: this needs a session, not an API key")
         return bearer.credentials
 
+    def signed_in_session(request: Request, bearer: BearerDep) -> tuple[str, AuthUser]:
+        """The session token and its user, checked before the body is read.
+
+        As a dependency it runs before body validation, so a caller who isn't
+        signed in gets a 401, not a 422 that describes the fields.
+        """
+        token = _require_session(bearer)
+        return token, current_user(request, None, bearer)
+
+    SessionUserDep = Annotated[tuple[str, AuthUser], Depends(signed_in_session)]
+
     CHECK_EMAIL = "Check your email to finish signing up. The link works for {hours} hours."
     BAD_LINK = "That sign-up link is wrong, used or expired. Sign up again for a new one."
 
@@ -313,11 +324,10 @@ def add_routes(app: FastAPI, c: Context) -> None:
     )
     @releases_connection
     def change_password(
-        body: PasswordChangeIn, bearer: BearerDep, request: Request, session: SessionDep
+        signed_in: SessionUserDep, body: PasswordChangeIn, request: Request, session: SessionDep
     ) -> Response:
         """Change your password. Every other session ends; this one stays signed in."""
-        token = _require_session(bearer)
-        user_auth = current_user(request, None, bearer)
+        token, user_auth = signed_in
         user = session.get(User, user_auth.id)
         assert user is not None
         email = auth.normalize_email(user.email or "")

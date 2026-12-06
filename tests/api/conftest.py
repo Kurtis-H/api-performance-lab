@@ -39,6 +39,10 @@ AUDIT_ADMIN_KEY = "key-admin-13"
 CANCEL_ADMIN_KEY = "key-admin-14"
 # Support staff: one for the support tests, the rest for the fuzzer.
 SUPPORT_KEYS = [f"key-support-{n}" for n in range(1, 7)]
+# The authorization matrix calls every route as every role; its own staff keep
+# clear of the other tests' rate limits.
+AUTHZ_ADMIN_KEY = "key-admin-15"
+AUTHZ_SUPPORT_KEY = "key-support-7"
 
 
 class _Users:
@@ -99,12 +103,18 @@ def engine(settings: Settings) -> Iterator[Engine]:
     reset(eng)
     seed(eng, SEED_EVENTS, SEED_SEATS, SEED_USERS)
     with eng.begin() as conn:
-        for key in [*EXTRA_ADMIN_KEYS, *SHOP_ADMIN_KEYS, AUDIT_ADMIN_KEY, CANCEL_ADMIN_KEY]:
+        for key in [
+            *EXTRA_ADMIN_KEYS,
+            *SHOP_ADMIN_KEYS,
+            AUDIT_ADMIN_KEY,
+            CANCEL_ADMIN_KEY,
+            AUTHZ_ADMIN_KEY,
+        ]:
             conn.execute(
                 text("INSERT INTO users (name, api_key_hash, is_admin) VALUES ('Admin', :k, true)"),
                 {"k": hash_key(key)},
             )
-        for n, key in enumerate(SUPPORT_KEYS, start=1):
+        for n, key in enumerate([*SUPPORT_KEYS, AUTHZ_SUPPORT_KEY], start=1):
             conn.execute(
                 text(
                     "INSERT INTO users (name, api_key_hash, is_admin, is_support) "
