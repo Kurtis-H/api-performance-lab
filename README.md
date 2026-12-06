@@ -171,7 +171,7 @@ scripts/        prove_problems.py and prove_contracts.py (each check must fail w
                 and rolling_deploy.py for deploys
 postman/        Newman collection and environment
 monitoring/     Prometheus config, the provisioned Grafana dashboard and its Jaeger data source
-docs/           one write-up per problem, plus findings.md, testing-login.md and payments.md
+docs/           one write-up per problem, plus findings.md, testing-login.md, payments.md and idempotency.md
 ```
 
 ## Venue layouts
@@ -179,12 +179,19 @@ docs/           one write-up per problem, plus findings.md, testing-login.md and
 An event is either one block of seats at one price (`seats` and `price_cents`, row `S`) or a venue layout: up to 4 `sections` front to back, each a price tier with up to 6 rows of up to 40 seats.
 
 ```json
-{"name": "Jazz night", "venue": "The Grand", "starts_at": "2027-03-01T19:00:00Z",
+{"name": "Jazz night", "venue": "The Grand", "starts_at": "2027-03-02T02:00:00Z",
+ "time_zone": "America/Denver",
  "sections": [{"name": "Orchestra", "rows": 4, "seats_per_row": 20, "price_cents": 9000},
               {"name": "Balcony",   "rows": 3, "seats_per_row": 16, "price_cents": 4500}]}
 ```
 
 Rows are lettered on across sections (Orchestra A to D, Balcony E to G), skipping I and O, so a label like `E-7` names one seat. Every seat comes back with its `section`, `row` and `number`. The limits are set so that every layout the spec allows fits, which keeps the OpenAPI spec the whole contract: Schemathesis found the first version accepting bodies in the spec that the API then refused. Seats from before layouts are migrated in place at startup, with row and number read back out of their labels.
+
+## Time zones
+
+`starts_at` is an instant, sent in UTC. Shown in the viewer's own zone, a 7 PM show in Utah read as 9 PM to a buyer in New York, with nothing to say which zone it was. Every event now has its venue's `time_zone` (one of the 7 US IANA zones, `America/Denver` unless set), the apps show times in it with the zone named, and the receipt prints its cancellation deadline the same way, such as `Mon 31 May 2027, 1:00 PM MDT` (it said `19:00 UTC`).
+
+`tests/api/test_time_zones.py` checks both sides of each daylight saving change (2:30 AM on 14 March 2027 never happens; 1:30 AM on 7 November happens twice, MDT then MST), that a deadline 24 hours before a Sunday event after the spring change is 6 PM on Saturday rather than 7, and that upgrading keeps every existing event unchanged and gives it the default zone. The column is added with a constant default, which Postgres stores in the catalog without rewriting the table.
 
 ## Seat holds
 
@@ -222,6 +229,10 @@ The API migrates its schema on start, and a restart used to run every migration 
 ## Backward compatibility
 
 Phones keep old versions of the mobile apps, so the API may add but never take away. Every pull request exports its OpenAPI spec and its base's (`scripts/export_openapi.py`, no server or database needed) and [oasdiff](https://github.com/oasdiff/oasdiff) fails the build on a removed endpoint, field or enum value, a field made required, or a changed type. The Pact contracts check the narrower set of fields the apps actually use. See [docs/compatibility.md](docs/compatibility.md).
+
+## Mutation testing
+
+[mutmut](https://github.com/boxed/mutmut) changes the card checks, order references and email code one small edit at a time and runs their tests against each change; a change no test notices is a gap. A weekly and per-PR workflow fails below a 95% score (482 of 499 killed; the rest can't change behavior, such as an email header in another case). The first run found that a card's `repr` could show 12 digits of the number and still pass its test, and that the email sender's loop could be broken three ways unnoticed. See [docs/mutation-testing.md](docs/mutation-testing.md).
 
 ## Shop and promo codes
 
@@ -282,6 +293,7 @@ Orders can be paid by card, with a shipping address for merch, through a fake ca
 * **Nothing kept but the brand and last four.** The number, expiry and security code are never stored, logged or repeated back, not even in a 422. FastAPI's default 422 repeats the invalid value, so this API's handler drops it for every field, passwords included.
 * **A refused card changes nothing.** A declined card, or the processor failing (502), places no order: the seats stay for sale and no stock is taken.
 * **Card testing is cut off.** After 5 refused cards, every card a buyer tries is refused with 429 for a while, including a good one, so a list of stolen numbers can't be checked. The k6 checkout test found a race in the first version, 8 cards checked against a limit of 5, because attempts in flight all passed the check before any refusal was counted. Each attempt now holds a token from the start ([details](docs/payments.md#a-race-the-load-test-found)).
+* **A retry never buys twice.** Send an `Idempotency-Key` with an order and a retry with the same key returns the first order instead of charging again; four identical requests at once place one order ([docs/idempotency.md](docs/idempotency.md)).
 * **Rolled out behind a flag.** `card_checkout` makes a card part of every order, so unlike the other flags it starts off. An admin turns it on once the clients send cards.
 
 ## Support console

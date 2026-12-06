@@ -27,6 +27,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
 from prometheus_client import Counter
 from sqlalchemy import Engine, text
@@ -51,10 +52,18 @@ def cents(amount: int) -> str:
     return f"${amount / 100:,.2f}"
 
 
-def when(moment: datetime) -> str:
-    # Times read back from Postgres carry the session's time zone, which may
-    # not be UTC: convert before printing "UTC" next to the hour.
-    return moment.astimezone(UTC).strftime("%a %d %b %Y, %H:%M UTC")
+def when(moment: datetime, time_zone: str | None = None) -> str:
+    """A time as the buyer reads it: in the venue's time zone, named.
+
+    Times read back from Postgres carry the session's time zone, which may not
+    be the venue's: convert first. The zone's abbreviation (MST or MDT) comes
+    from the date, so it's right on both sides of a daylight saving change.
+    Without a venue, UTC.
+    """
+    zone = ZoneInfo(time_zone) if time_zone else UTC
+    local = moment.astimezone(zone)
+    hour = local.strftime("%I").lstrip("0")
+    return local.strftime(f"%a %d %b %Y, {hour}:%M %p %Z")
 
 
 def receipt(
@@ -65,6 +74,7 @@ def receipt(
     promo_code: str | None,
     total_cents: int,
     cancel_by: datetime | None,
+    time_zone: str | None = None,
 ) -> EmailMessage:
     message = EmailMessage()
     message["From"] = FROM
@@ -78,7 +88,7 @@ def receipt(
         )
     body += [f"  {'Total paid':<40} {cents(total_cents):>10}", ""]
     if cancel_by is not None:
-        body.append(f"You can cancel for a full refund until {when(cancel_by)}.")
+        body.append(f"You can cancel for a full refund until {when(cancel_by, time_zone)}.")
     body.append("Quote your reference if you contact us.")
     message.set_content("\n".join(body) + "\n")
     return message
@@ -145,11 +155,12 @@ _CLAIM = text(
 )
 
 _LINES = text(
-    "SELECT 'Seat ' || s.label AS text, i.price_cents AS cents, e.starts_at "
+    "SELECT 'Seat ' || s.label AS text, i.price_cents AS cents, e.starts_at, e.time_zone "
     "FROM order_items i JOIN seats s ON s.id = i.seat_id JOIN events e ON e.id = s.event_id "
     "WHERE i.order_id = :order "
     "UNION ALL "
-    "SELECT p.name || ' x ' || op.quantity, op.price_cents * op.quantity, e.starts_at "
+    "SELECT p.name || ' x ' || op.quantity, op.price_cents * op.quantity, e.starts_at, "
+    "       e.time_zone "
     "FROM order_products op JOIN products p ON p.id = op.product_id "
     "LEFT JOIN events e ON e.id = p.event_id WHERE op.order_id = :order"
 )
@@ -239,10 +250,14 @@ class Sender:
         if row["receipt_sent_at"] is None:
             if to:
                 lines = conn.execute(_LINES, {"order": row["id"]}).all()
-                starts = [line.starts_at for line in lines if line.starts_at is not None]
+                dated = [line for line in lines if line.starts_at is not None]
                 cancel_by = None
-                if starts:
-                    cancel_by = min(starts) - CANCEL_WINDOW
+                time_zone = None
+                if dated:
+                    # The deadline is set by the earliest event, so shown in its zone.
+                    first = min(dated, key=lambda line: line.starts_at)
+                    cancel_by = first.starts_at - CANCEL_WINDOW
+                    time_zone = first.time_zone
                 smtp.send_message(
                     receipt(
                         to,
@@ -252,6 +267,7 @@ class Sender:
                         row["promo_code"],
                         row["total_cents"],
                         cancel_by,
+                        time_zone,
                     )
                 )
                 EMAILS_SENT.labels("receipt").inc()

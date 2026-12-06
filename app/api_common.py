@@ -218,6 +218,7 @@ def _event_out(event: Event, available: int) -> EventOut:
         name=event.name,
         venue=event.venue,
         starts_at=event.starts_at,
+        time_zone=event.time_zone,
         available_seats=available,
     )
 

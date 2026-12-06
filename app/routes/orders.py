@@ -1,12 +1,14 @@
 """Buying: orders, quotes and promo codes, and cancelling an order."""
 
+import hashlib
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from sqlalchemy import select, update
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app import payments, shop
@@ -37,6 +39,7 @@ from app.db import (
     Order,
     OrderItem,
     OrderProduct,
+    OrderRequest,
     Seat,
 )
 from app.ratelimit import RateLimiter
@@ -155,6 +158,61 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 promo_failures.check(str(user.id))
             raise
 
+    def _claim(session: Session, user: AuthUser, key: str, body: OrderIn) -> Order | None:
+        """Claim an Idempotency-Key for this order, in its own commit.
+
+        Returns None when the key is new (go ahead and place the order), or the
+        order already placed with it. Raises 409 while the first request with
+        the key is still running, or when the key came with another body.
+        """
+        digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+        # A day is plenty for a retry; older keys of this buyer's are dropped here.
+        session.execute(
+            delete(OrderRequest).where(
+                OrderRequest.user_id == user.id,
+                OrderRequest.created_at < func.now() - IDEMPOTENCY_KEPT,
+            )
+        )
+        claimed = session.execute(
+            insert(OrderRequest)
+            .values(user_id=user.id, key=key, body_hash=digest)
+            .on_conflict_do_nothing()
+            .returning(OrderRequest.key)
+        ).first()
+        session.commit()  # a second request with this key now waits for, then sees, this row
+        if claimed is not None:
+            return None
+        earlier = session.get(OrderRequest, (user.id, key))
+        if earlier is None:  # the first request failed and freed it just now
+            raise HTTPException(
+                409,
+                "This order is still being placed. Check your orders before trying again.",
+                headers={"Retry-After": "1"},
+            )
+        if earlier.body_hash != digest:
+            raise HTTPException(409, "This Idempotency-Key was already used for a different order.")
+        if earlier.order_id is None:
+            raise HTTPException(
+                409,
+                "This order is still being placed. Check your orders before trying again.",
+                headers={"Retry-After": "1"},
+            )
+        return session.get(Order, earlier.order_id)
+
+    def _free(session: Session, user: AuthUser, key: str | None) -> None:
+        """The request failed: free its key so a retry can place the order."""
+        if key is None:
+            return
+        session.rollback()
+        session.execute(
+            delete(OrderRequest).where(
+                OrderRequest.user_id == user.id,
+                OrderRequest.key == key,
+                OrderRequest.order_id.is_(None),
+            )
+        )
+        session.commit()
+
     @app.post(
         "/orders",
         status_code=201,
@@ -175,7 +233,8 @@ def add_routes(app: FastAPI, c: Context) -> None:
             409: {
                 "model": Problem,
                 "description": "A seat is taken, a product is out of stock, a limit is hit, "
-                "or the promo code can't be used",
+                "the promo code can't be used, or the Idempotency-Key is still being "
+                "used or was used for a different order",
             },
             429: {"model": Problem, "description": "Too many cards or promo codes refused"},
             502: {
@@ -186,8 +245,26 @@ def add_routes(app: FastAPI, c: Context) -> None:
         tags=["orders"],
     )
     @releases_connection
-    def create_order(body: OrderIn, user: UserDep, session: SessionDep) -> OrderOut:
+    def create_order(
+        body: OrderIn,
+        user: UserDep,
+        session: SessionDep,
+        response: Response,
+        idempotency_key: Annotated[
+            str | None,
+            Header(
+                alias="Idempotency-Key",
+                pattern=IDEMPOTENCY_KEY,
+                description="Any unique string per order, such as a UUID: 1 to 64 "
+                "letters, digits, dashes or underscores. Makes retrying safe.",
+            ),
+        ] = None,
+    ) -> OrderOut:
         """Buy seats, products or both, with an optional promo code.
+
+        Send an Idempotency-Key (any unique string, up to 64 characters) to make
+        retrying safe: the same key with the same body gives back the first
+        order instead of placing and charging a second one (docs/idempotency.md).
 
         With card checkout on for you (the card_checkout flag), pay with a test
         card, and give a shipping address when the order has merch. Only test
@@ -201,7 +278,16 @@ def add_routes(app: FastAPI, c: Context) -> None:
         if len(seat_ids) != len(body.seat_ids):
             raise HTTPException(409, "The same seat is listed twice")
         _check_flags(body, user)
-        checkout = _checkout(body, user)
+        if idempotency_key is not None:
+            placed = _claim(session, user, idempotency_key, body)
+            if placed is not None:
+                response.headers["Idempotent-Replayed"] = "true"
+                return _order_out(placed, _load_order_parts(session, [placed.id])[placed.id])
+        try:
+            checkout = _checkout(body, user)
+        except HTTPException:
+            _free(session, user, idempotency_key)
+            raise
         # A card attempt holds one of the buyer's tokens until it's settled:
         # given back unless the card is refused (see _cards_allowed).
         owed = checkout.card is not None
@@ -301,6 +387,12 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 order.ship_postal_code, order.ship_country = a.postal_code, a.country
             session.add(order)
             session.flush()
+            if idempotency_key is not None:
+                session.execute(
+                    update(OrderRequest)
+                    .where(OrderRequest.user_id == user.id, OrderRequest.key == idempotency_key)
+                    .values(order_id=order.id)
+                )
             session.add_all(
                 OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
             )
@@ -355,12 +447,14 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 payments.void(charge)  # the order failed after the card was charged
             if owed and failed.status_code != 402:  # only a decline counts here
                 _give_back(user)
+            _free(session, user, idempotency_key)
             raise
         except Exception:
             if charge is not None:
                 payments.void(charge)
             if owed:
                 _give_back(user)
+            _free(session, user, idempotency_key)
             raise
 
     @app.post(
@@ -483,6 +577,11 @@ class Checkout:
 
 
 ZIP = re.compile(r"^\d{5}(-\d{4})?$")
+
+
+# What a key may be: what clients use in practice (UUIDs, random tokens).
+IDEMPOTENCY_KEY = r"^[A-Za-z0-9_-]{1,64}$"
+IDEMPOTENCY_KEPT = timedelta(days=1)
 
 
 def _address(given: ShippingAddressIn) -> ShippingAddressIn:

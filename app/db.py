@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Callable
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import (
     BigInteger,
@@ -23,6 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 SEAT_LOOKUP_INDEX = "ix_seats_event_status"
+# Events made before venues had a time zone are in Utah, where the seed venues are.
+DEFAULT_TIME_ZONE: Final = "America/Denver"
 
 
 class Base(DeclarativeBase):
@@ -108,6 +111,11 @@ class Event(Base):
     name: Mapped[str] = mapped_column(String(200))
     venue: Mapped[str] = mapped_column(String(200))
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Where the venue is, as an IANA name: starts_at is shown in the venue's
+    # time, so a buyer in another zone sees the time printed on the ticket.
+    time_zone: Mapped[str] = mapped_column(
+        String(64), default=DEFAULT_TIME_ZONE, server_default=DEFAULT_TIME_ZONE
+    )
 
 
 class Seat(Base):
@@ -160,6 +168,29 @@ class Order(Base):
     ship_state: Mapped[str | None] = mapped_column(String(2), nullable=True)
     ship_postal_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
     ship_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
+
+
+class OrderRequest(Base):
+    """An Idempotency-Key a buyer sent with an order, so a retry can't buy twice.
+
+    Claimed (order_id null) before anything is checked or charged, in its own
+    commit, so a second request with the same key sees it at once. Set to the
+    order in the order's own commit; deleted if the request fails, so a retry
+    can still go through. Kept a day (docs/idempotency.md).
+    """
+
+    __tablename__ = "order_requests"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # sha256 of the request body: the same key with a different body is a mistake.
+    body_hash: Mapped[str] = mapped_column(String(64))
+    order_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("orders.id", ondelete="CASCADE"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Product(Base):
@@ -534,6 +565,18 @@ def _add_payments(engine: Engine) -> None:
         )
 
 
+def _add_event_time_zones(engine: Engine) -> None:
+    """The venue's time zone. A constant default is a catalog-only change in
+    Postgres 11+: no table rewrite, so it's quick even on a big events table."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE events ADD COLUMN IF NOT EXISTS time_zone VARCHAR(64) "
+                f"NOT NULL DEFAULT '{DEFAULT_TIME_ZONE}'"
+            )
+        )
+
+
 # A migration that can't get its lock in time fails the start instead of waiting:
 # while an ALTER TABLE waits for a lock, every query on that table queues behind
 # it. The old version keeps serving, and the start is retried.
@@ -553,6 +596,7 @@ MIGRATIONS: list[tuple[str, Callable[[Engine], None]]] = [
     ("email outbox", _add_email_outbox),
     ("passwords", _add_passwords),
     ("payments", _add_payments),
+    ("event time zones", _add_event_time_zones),
 ]
 
 
