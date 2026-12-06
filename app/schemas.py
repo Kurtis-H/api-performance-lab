@@ -222,6 +222,50 @@ class HoldOut(BaseModel):
     expires_at: datetime = Field(description="When the hold ends and the seats are free again.")
 
 
+class WebhookIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(
+        min_length=8,
+        max_length=500,
+        # A host name, an optional port up to 65535, then a path. No IP
+        # literals: partners have names, and a name is what TLS checks.
+        pattern=r"^https?://[A-Za-z0-9][A-Za-z0-9.\-]*"
+        r"(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+        r"(/[^\s]*)?$",
+        description="https only, to a host name that resolves to public addresses (http "
+        "is refused unless the server allows private addresses, for local testing). No IP "
+        "address, user name or password.",
+    )
+    events: list[Literal["order.placed", "order.cancelled"]] = Field(min_length=1, max_length=2)
+
+
+class WebhookOut(BaseModel):
+    id: int
+    url: str
+    events: list[str]
+    active: bool
+    created_at: datetime
+
+
+class WebhookCreated(WebhookOut):
+    secret: str = Field(
+        description="Verify each delivery's webhook-signature with this. Shown once, now."
+    )
+
+
+class WebhookDeliveryOut(BaseModel):
+    id: str = Field(description="The webhook-id header; the same on every retry.")
+    event_type: str
+    created_at: datetime
+    attempts: int
+    delivered_at: datetime | None
+    gave_up_at: datetime | None
+    next_attempt_at: datetime | None
+    last_status: int | None
+    last_error: str | None
+
+
 class WaitlistOffer(BaseModel):
     seat_id: int
     seat_label: str = Field(description="Such as R4-12.")

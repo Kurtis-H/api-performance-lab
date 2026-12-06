@@ -124,6 +124,7 @@ BAD_BODY: dict[int | str, dict[str, Any]] = {
 
 EventId = Annotated[int, Path(ge=1, le=MAX_ID)]
 OrderId = Annotated[int, Path(ge=1, le=MAX_JSON_INT)]
+WebhookId = Annotated[int, Path(ge=1, le=MAX_ID)]
 
 
 @dataclass(frozen=True)

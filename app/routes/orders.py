@@ -11,7 +11,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app import payments, shop
+from app import payments, shop, webhooks
 from app import waitlist as waitlist_core
 from app.api_common import (
     AUTH_RESPONSES,
@@ -476,6 +476,9 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 # the order, and a receipt goes out even if the commit then fails.
                 _send_receipt_now(settings, session, order, seats, lines)
                 order.receipt_sent_at = datetime.now(UTC)
+            webhooks.enqueue(
+                session, "order.placed", webhooks.order_data(order, len(seats), len(lines))
+            )
             session.commit()
             ORDERS_CREATED.inc()
             return _order_out(

@@ -89,6 +89,10 @@ def settings() -> Settings:
         # The sign-in tests make many accounts from one address; the sign-up
         # limit has its own test (test_auth.py), with its own app.
         signups_per_hour=0,
+        # The webhook tests send to a receiver on localhost, and run the
+        # dispatcher themselves, one batch at a time.
+        webhook_allow_private=True,
+        webhook_interval_seconds=3600,
     )
 
 

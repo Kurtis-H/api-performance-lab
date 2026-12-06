@@ -75,7 +75,7 @@
     "POST /orders": {
       "p50_ms": 80.94,
       "p95_ms": 145.2,
-      "queries_max": 9.0,
+      "queries_max": 10.0,
       "requests": 555.5
     },
     "POST /orders (shop)": {
@@ -87,7 +87,7 @@
     "POST /orders/{id}/cancel": {
       "p50_ms": 84.42,
       "p95_ms": 144.46,
-      "queries_max": 9.0,
+      "queries_max": 10.0,
       "requests": 134.0
     },
     "POST /quote": {
