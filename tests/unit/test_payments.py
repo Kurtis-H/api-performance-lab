@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -42,6 +43,10 @@ def test_the_card_never_shows_its_number() -> None:
     shown = repr(visa()) + str(visa())
     assert "4242424242424242" not in shown and "123" not in shown
     assert "****4242" in shown
+    # Found by mutation testing: showing the last 12 digits instead of the last
+    # 4 passed the checks above. No more than 4 digits of the number, ever.
+    assert repr(visa()) == "Card(****4242)"
+    assert not re.search(r"\d{5,}", shown)
 
 
 def test_an_approval_keeps_only_the_brand_and_last_four() -> None:
