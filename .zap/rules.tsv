@@ -1,0 +1,4 @@
+# ZAP rule triage for the API scan (.github/workflows/dast.yml).
+# One rule per line: id, action (IGNORE, INFO, WARN or FAIL), and why.
+# Unlisted rules are WARN, and the scan fails on WARN or FAIL, so every alert
+# ZAP raises is either fixed or written down here with a reason.
