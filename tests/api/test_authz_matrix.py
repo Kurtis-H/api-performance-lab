@@ -64,6 +64,9 @@ POLICY: dict[tuple[str, str], Access] = {
     ("PUT", "/events/{event_id}/hold"): Access.BUYER,
     ("DELETE", "/events/{event_id}/hold"): Access.BUYER,
     ("POST", "/chat"): Access.BUYER,
+    ("GET", "/events/{event_id}/waitlist"): Access.BUYER,
+    ("PUT", "/events/{event_id}/waitlist"): Access.BUYER,
+    ("DELETE", "/events/{event_id}/waitlist"): Access.BUYER,
     # The support console.
     ("GET", "/support/orders/{reference}"): Access.SUPPORT,
     ("POST", "/support/orders/{reference}/cancel"): Access.SUPPORT,

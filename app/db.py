@@ -258,6 +258,37 @@ class SeatHold(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class WaitlistEntry(Base):
+    """A buyer waiting for a seat at a sold-out event.
+
+    waiting -> offered (a released seat is held for them) -> bought or expired.
+    Or left, at any point. One active entry (waiting or offered) per buyer per
+    event; finished ones stay as history, so the buyer can see how it ended.
+    """
+
+    __tablename__ = "waitlist_entries"
+    __table_args__ = (
+        Index("ix_waitlist_queue", "event_id", "status", "joined_at", "id"),
+        Index(
+            "ux_waitlist_active",
+            "event_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('waiting', 'offered')"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(10), default="waiting")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    offer_seat_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("seats.id", ondelete="SET NULL"), nullable=True
+    )
+    offer_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class HoldWindow(Base):
     """When a buyer first held seats for an event (pentest BP-09).
 

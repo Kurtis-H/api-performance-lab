@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
+from app import waitlist as waitlist_core
 from app.api_common import (
     AUTH_RESPONSES,
     BAD_BODY,
@@ -104,6 +105,9 @@ def add_routes(app: FastAPI, c: Context) -> None:
         timer. Buy them with POST /orders before the hold expires.
         """
         _require_event(session, event_id)
+        # A seat back on sale goes to the waitlist first (app/waitlist.py).
+        if waitlist_core.has_line(session, [event_id]):
+            waitlist_core.advance(session, event_id, settings.waitlist_offer_seconds)
         seat_ids = sorted(set(body.seat_ids))
         if len(seat_ids) != len(body.seat_ids):
             raise HTTPException(409, "The same seat is listed twice")
