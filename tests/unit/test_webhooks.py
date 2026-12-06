@@ -79,6 +79,8 @@ def test_each_secret_is_new() -> None:
         "ftp://partner.example/hook",
         "https:///nohost",
         "https://user:pass@partner.example/hook",
+        "http://[",  # found by the contract fuzzer: crashed the URL parser
+        "https://partner.example:99999/hook",
     ],
 )
 def test_unsafe_urls_are_refused(url: str) -> None:

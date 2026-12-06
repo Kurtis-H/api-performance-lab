@@ -117,7 +117,11 @@ def verify(
 
 def check_url(url: str, *, allow_private: bool = False) -> None:
     """Refuse a URL the server must never send to. Raises UnsafeUrl."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - parsing the port is what can raise
+    except ValueError as malformed:  # "http://[" or a port above 65535
+        raise UnsafeUrl("That isn't a valid URL") from malformed
     if parts.scheme != "https" and not (allow_private and parts.scheme == "http"):
         raise UnsafeUrl("Webhook URLs must use https")
     if not parts.hostname:
