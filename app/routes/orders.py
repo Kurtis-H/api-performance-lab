@@ -158,12 +158,22 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 promo_failures.check(str(user.id))
             raise
 
-    def _claim(session: Session, user: AuthUser, key: str, body: OrderIn) -> Order | None:
+    def _claim(
+        session: Session, user: AuthUser, key: str, body: OrderIn
+    ) -> tuple[Order | None, datetime | None]:
         """Claim an Idempotency-Key for this order, in its own commit.
 
-        Returns None when the key is new (go ahead and place the order), or the
-        order already placed with it. Raises 409 while the first request with
-        the key is still running, or when the key came with another body.
+        Returns (None, claimed_at) when this request now holds the key (go
+        ahead and place the order), or (the order, None) when the key already
+        placed one. Raises 409 while another request with the key is running,
+        or when the key came with another body.
+
+        A claim with no order that's older than CLAIM_ABANDONED belonged to a
+        request that died before it could finish or free it (the process was
+        killed, or the database went away as it tried): nothing takes that
+        long, so it's taken over. Found by resilience-lab's chaos experiments:
+        buyers were otherwise told "still being placed" for a day. claimed_at
+        tells this claim from a later takeover of the same key.
         """
         digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
         # A day is plenty for a retry; older keys of this buyer's are dropped here.
@@ -177,11 +187,26 @@ def add_routes(app: FastAPI, c: Context) -> None:
             insert(OrderRequest)
             .values(user_id=user.id, key=key, body_hash=digest)
             .on_conflict_do_nothing()
-            .returning(OrderRequest.key)
+            .returning(OrderRequest.created_at)
         ).first()
+        if claimed is None:
+            # Take over an abandoned claim with the same body; the row lock
+            # lets only one request do it.
+            claimed = session.execute(
+                update(OrderRequest)
+                .where(
+                    OrderRequest.user_id == user.id,
+                    OrderRequest.key == key,
+                    OrderRequest.body_hash == digest,
+                    OrderRequest.order_id.is_(None),
+                    OrderRequest.created_at < func.now() - CLAIM_ABANDONED,
+                )
+                .values(created_at=func.clock_timestamp())
+                .returning(OrderRequest.created_at)
+            ).first()
         session.commit()  # a second request with this key now waits for, then sees, this row
         if claimed is not None:
-            return None
+            return None, claimed.created_at
         earlier = session.get(OrderRequest, (user.id, key))
         if earlier is None:  # the first request failed and freed it just now
             raise HTTPException(
@@ -197,11 +222,17 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 "This order is still being placed. Check your orders before trying again.",
                 headers={"Retry-After": "1"},
             )
-        return session.get(Order, earlier.order_id)
+        return session.get(Order, earlier.order_id), None
 
-    def _free(session: Session, user: AuthUser, key: str | None) -> None:
-        """The request failed: free its key so a retry can place the order."""
-        if key is None:
+    def _free(
+        session: Session, user: AuthUser, key: str | None, claimed_at: datetime | None
+    ) -> None:
+        """The request failed: free its key so a retry can place the order.
+
+        Only this request's claim: if it was taken over meanwhile, that's
+        another request's to keep.
+        """
+        if key is None or claimed_at is None:
             return
         session.rollback()
         session.execute(
@@ -209,6 +240,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 OrderRequest.user_id == user.id,
                 OrderRequest.key == key,
                 OrderRequest.order_id.is_(None),
+                OrderRequest.created_at == claimed_at,
             )
         )
         session.commit()
@@ -278,15 +310,16 @@ def add_routes(app: FastAPI, c: Context) -> None:
         if len(seat_ids) != len(body.seat_ids):
             raise HTTPException(409, "The same seat is listed twice")
         _check_flags(body, user)
+        claimed_at: datetime | None = None
         if idempotency_key is not None:
-            placed = _claim(session, user, idempotency_key, body)
+            placed, claimed_at = _claim(session, user, idempotency_key, body)
             if placed is not None:
                 response.headers["Idempotent-Replayed"] = "true"
                 return _order_out(placed, _load_order_parts(session, [placed.id])[placed.id])
         try:
             checkout = _checkout(body, user)
         except HTTPException:
-            _free(session, user, idempotency_key)
+            _free(session, user, idempotency_key, claimed_at)
             raise
         # A card attempt holds one of the buyer's tokens until it's settled:
         # given back unless the card is refused (see _cards_allowed).
@@ -388,11 +421,24 @@ def add_routes(app: FastAPI, c: Context) -> None:
             session.add(order)
             session.flush()
             if idempotency_key is not None:
-                session.execute(
+                recorded = session.execute(
                     update(OrderRequest)
-                    .where(OrderRequest.user_id == user.id, OrderRequest.key == idempotency_key)
+                    .where(
+                        OrderRequest.user_id == user.id,
+                        OrderRequest.key == idempotency_key,
+                        OrderRequest.created_at == claimed_at,
+                    )
                     .values(order_id=order.id)
-                )
+                    .returning(OrderRequest.key)
+                ).first()
+                if recorded is None:
+                    # This request ran so long its claim was taken over: the
+                    # other request owns the purchase now, so this one stops.
+                    raise HTTPException(
+                        409,
+                        "This order is still being placed. Check your orders before trying again.",
+                        headers={"Retry-After": "1"},
+                    )
             session.add_all(
                 OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
             )
@@ -447,14 +493,14 @@ def add_routes(app: FastAPI, c: Context) -> None:
                 payments.void(charge)  # the order failed after the card was charged
             if owed and failed.status_code != 402:  # only a decline counts here
                 _give_back(user)
-            _free(session, user, idempotency_key)
+            _free(session, user, idempotency_key, claimed_at)
             raise
         except Exception:
             if charge is not None:
                 payments.void(charge)
             if owed:
                 _give_back(user)
-            _free(session, user, idempotency_key)
+            _free(session, user, idempotency_key, claimed_at)
             raise
 
     @app.post(
@@ -582,6 +628,9 @@ ZIP = re.compile(r"^\d{5}(-\d{4})?$")
 # What a key may be: what clients use in practice (UUIDs, random tokens).
 IDEMPOTENCY_KEY = r"^[A-Za-z0-9_-]{1,64}$"
 IDEMPOTENCY_KEPT = timedelta(days=1)
+# Longer than any order can take (statement timeout 10 s, lock timeout 3 s, a
+# card charge), so a claim this old with no order is from a request that died.
+CLAIM_ABANDONED = timedelta(seconds=30)
 
 
 def _address(given: ShippingAddressIn) -> ShippingAddressIn:

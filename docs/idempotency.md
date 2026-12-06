@@ -20,6 +20,7 @@ every try of that checkout.
 | The same key from another buyer | A separate order: keys belong to one buyer |
 | No key | As before: two requests are two orders |
 | A malformed key | 422, from the header's documented pattern |
+| The same key after the first request died mid-checkout (more than 30 s ago, no order) | Places the order: the abandoned claim is taken over |
 
 ## How it works
 
@@ -30,6 +31,15 @@ The claim gets the order id in the same commit as the order, so there is never
 an order without its claim or a claim pointing at a missing order. A request
 that fails deletes its unfinished claim. Keys older than a day are removed the
 next time that buyer sends one.
+
+A request can die after claiming its key and before finishing or freeing it:
+the process killed, or the database gone just as it tried to free the key. Its
+claim stays, with no order. resilience-lab's chaos experiments found buyers
+told "still being placed" for a day because of this. A claim with no order
+that's older than 30 seconds, longer than any order can take (the statement
+timeout is 10 s), is now taken over by the next request with the same key and
+body. The claim's time tells it apart from a later takeover, so a request that
+somehow outlived its claim can neither free nor fill the new one.
 
 The body is compared by its sha256, so a key can't be reused to replay a
 different purchase.
