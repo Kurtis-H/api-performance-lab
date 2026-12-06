@@ -228,9 +228,14 @@ class WebhookIn(BaseModel):
     url: str = Field(
         min_length=8,
         max_length=500,
-        pattern=r"^https?://[A-Za-z0-9.\-\[\]:]+(/[^\s]*)?$",
-        description="https only, to a public address (http is refused unless the server "
-        "allows private addresses, for local testing). No user name or password.",
+        # A host name, an optional port up to 65535, then a path. No IP
+        # literals: partners have names, and a name is what TLS checks.
+        pattern=r"^https?://[A-Za-z0-9][A-Za-z0-9.\-]*"
+        r"(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
+        r"(/[^\s]*)?$",
+        description="https only, to a host name that resolves to public addresses (http "
+        "is refused unless the server allows private addresses, for local testing). No IP "
+        "address, user name or password.",
     )
     events: list[Literal["order.placed", "order.cancelled"]] = Field(min_length=1, max_length=2)
 
