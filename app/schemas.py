@@ -622,7 +622,11 @@ class ChatIn(StrictModel):
     message: str = Field(
         min_length=1,
         max_length=500,
-        pattern=rf"^[^{LINE_BREAKS_AND_CONTROLS}]*[^\s{LINE_BREAKS_AND_CONTROLS}][^{LINE_BREAKS_AND_CONTROLS}]*$",
+        # At least one character a person can see: not a space, a control,
+        # or a zero-width character (a message of only those says nothing).
+        pattern=rf"^[^{LINE_BREAKS_AND_CONTROLS}]*"
+        rf"[^\s{LINE_BREAKS_AND_CONTROLS}\u200b-\u200d\u2060\ufeff]"
+        rf"[^{LINE_BREAKS_AND_CONTROLS}]*$",
         description="One question, on one line.",
         examples=["How long is a hold?"],
     )

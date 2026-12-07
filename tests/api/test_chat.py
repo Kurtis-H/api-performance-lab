@@ -55,8 +55,8 @@ def test_signing_in_is_required(client: httpx.Client) -> None:
 
 @pytest.mark.parametrize(
     "message",
-    ["", "   ", "x" * 501, "line one\nline two", "a b"],
-    ids=["empty", "blank", "too long", "line break", "line separator"],
+    ["", "   ", "x" * 501, "line one\nline two", "a b", "\u200b\u2060\ufeff"],
+    ids=["empty", "blank", "too long", "line break", "line separator", "only invisible"],
 )
 def test_a_bad_message_is_refused(client: httpx.Client, user: str, message: str) -> None:
     assert ask(client, user, message).status_code == 422
