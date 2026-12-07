@@ -1,0 +1,18 @@
+{
+  "about": "Promo code pricing every client fake must agree with. The codes are the API's seeded ones (app/seed.py, PROMO_CODES). tests/unit/test_pricing_cases.py checks the API against these cases; booking-web and booking-mobile check their fake backends against a copy, and their CI fails if the copy differs from this file.",
+  "cases": [
+    {"name": "no code", "code": null, "seats_cents": 5000, "products_cents": 0, "discount_cents": 0},
+    {"name": "percentage rounds down to the cent", "code": "WELCOME10", "seats_cents": 4999, "products_cents": 0, "discount_cents": 499},
+    {"name": "codes are case-insensitive", "code": "welcome10", "seats_cents": 4999, "products_cents": 0, "discount_cents": 499},
+    {"name": "applies_to all covers seats and products", "code": "WELCOME10", "seats_cents": 1234, "products_cents": 1001, "discount_cents": 223},
+    {"name": "applies_to seats ignores products", "code": "SEATS20", "seats_cents": 3000, "products_cents": 2000, "discount_cents": 600},
+    {"name": "a seats code needs seats", "code": "SEATS20", "seats_cents": 0, "products_cents": 2000, "error": "That promo code only applies to seats"},
+    {"name": "fixed amount off products", "code": "SHOP5", "seats_cents": 3000, "products_cents": 1000, "discount_cents": 500},
+    {"name": "fixed amount is never more than what it applies to", "code": "SHOP5", "seats_cents": 3000, "products_cents": 300, "discount_cents": 300},
+    {"name": "minimum counts the whole order, exactly at the minimum", "code": "SHOP5", "seats_cents": 1500, "products_cents": 500, "discount_cents": 500},
+    {"name": "one cent under the minimum", "code": "SHOP5", "seats_cents": 1500, "products_cents": 499, "error": "That promo code needs an order of at least $20.00"},
+    {"name": "a products code needs products, checked before the minimum", "code": "SHOP5", "seats_cents": 1000, "products_cents": 0, "error": "That promo code only applies to add-ons and merch"},
+    {"name": "expired", "code": "EXPIRED", "seats_cents": 5000, "products_cents": 0, "error": "That promo code has expired"},
+    {"name": "unknown", "code": "NOPE", "seats_cents": 5000, "products_cents": 0, "error": "That promo code isn't valid"}
+  ]
+}
