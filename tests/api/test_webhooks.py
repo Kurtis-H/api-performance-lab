@@ -232,10 +232,76 @@ def test_the_secret_is_shown_once(client: httpx.Client, hook) -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["ftp://partner.example/hook", "https://user:pw@partner.example/x", "not a url"]
+    "url",
+    [
+        "ftp://partner.example/hook",
+        "https://user:pw@partner.example/x",
+        "not a url",
+        # A DNS label is at most 63 characters; a longer one can never resolve.
+        f"https://{'a' * 64}.example/hook",
+        "https://partner..example/hook",
+    ],
 )
 def test_a_bad_url_is_refused(client: httpx.Client, url: str) -> None:
     created = client.post(
         "/admin/webhooks", headers=ADMIN, json={"url": url, "events": ["order.placed"]}
     )
     assert created.status_code == 422
+
+
+def test_one_partner_that_cant_be_resolved_doesnt_hold_up_the_others(
+    client: httpx.Client, engine: Engine, new_event, user, receiver, hook
+) -> None:
+    """A webhook saved before its URL was checked as strictly (a 480-character host
+    label, say) fails on its own; the good partner's delivery in the same batch
+    still goes through once and is marked delivered."""
+    bad = client.post(
+        "/admin/webhooks",
+        headers=ADMIN,
+        json={"url": "https://partner.example/hook", "events": ["order.placed"]},
+    ).json()
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE webhooks SET url = :url WHERE id = :id"),
+            {"url": f"http://{'a' * 480}/hook", "id": bad["id"]},
+        )
+    try:
+        order = buy(client, new_event, user)
+        dispatch(engine)
+        dispatch(engine)
+
+        good = deliveries(client, hook["id"])[0]
+        assert good["delivered_at"] is not None
+        sent = [r for r in receiver.received if order["reference"].encode() in r[1]]
+        assert len(sent) == 1, "the good partner was sent the same delivery again"
+        failed = deliveries(client, bad["id"])[0]
+        assert failed["delivered_at"] is None and failed["last_error"]
+    finally:
+        client.delete(f"/admin/webhooks/{bad['id']}", headers=ADMIN)
+
+
+def test_an_unexpected_failure_for_one_partner_is_kept_to_that_partner(
+    client: httpx.Client, engine: Engine, new_event, user, receiver, hook
+) -> None:
+    """Whatever goes wrong while sending to one partner is recorded on its delivery;
+    it doesn't roll back the rest of the batch."""
+    other = client.post(
+        "/admin/webhooks",
+        headers=ADMIN,
+        json={"url": "https://partner.example/hook", "events": ["order.placed"]},
+    ).json()
+
+    def resolver(host: str, port: int, *, allow_private: bool = False) -> str:
+        if host == "partner.example":
+            raise RuntimeError("resolver blew up")
+        return webhooks.resolve_public(host, port, allow_private=allow_private)
+
+    try:
+        buy(client, new_event, user)
+        for _ in range(2):
+            webhooks.Dispatcher(engine, allow_private=True, resolver=resolver).deliver_pending()
+        assert deliveries(client, hook["id"])[0]["delivered_at"] is not None
+        assert len(receiver.received) == 1
+        assert "resolver blew up" in deliveries(client, other["id"])[0]["last_error"]
+    finally:
+        client.delete(f"/admin/webhooks/{other['id']}", headers=ADMIN)
