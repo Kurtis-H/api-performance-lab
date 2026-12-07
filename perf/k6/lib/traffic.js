@@ -283,15 +283,21 @@ const BUDGETS = {
 // load on purpose (stress, spike). Query budgets never loosen: a page that
 // needs more queries under load is a bug at any load.
 // latency=false leaves latency out of pass/fail (stress tests report it instead).
-export function thresholds({ latencyScale = 1, errorRate = 0.01, latency = true } = {}) {
+//
+// queueMs is for a rush on one worker: requests wait their turn, and the wait
+// is added to every request however cheap it is, so scaling alone gives the
+// cheapest endpoints (GET /flags, 100 ms) far less room than the rest. With
+// queueMs, each budget is at least its own p95 plus that wait.
+export function thresholds({ latencyScale = 1, errorRate = 0.01, latency = true, queueMs = 0 } = {}) {
   const t = {
     http_req_failed: [`rate<${errorRate}`],
     checks: [`rate>${1 - errorRate}`],
   };
   for (const name of ENDPOINTS) {
     const budget = BUDGETS[name];
+    const p95 = Math.max(budget.p95 * latencyScale, budget.p95 + queueMs);
     t[`http_req_duration{name:${name}}`] = latency
-      ? [`p(95)<${budget.p95 * latencyScale}`]
+      ? [`p(95)<${p95}`]
       : ["p(95)>=0"]; // still listed, so the summary table shows it
     t[`db_queries{name:${name}}`] = [`max<=${budget.queries}`];
   }

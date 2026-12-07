@@ -16,8 +16,10 @@ export const options = {
     },
   },
   // During the rush, reads may take up to ~1.5 s at p95 (7.5x the normal
-  // budget) on a single worker, but nothing may fail.
-  thresholds: withCounts(thresholds({ latencyScale: 7.5, errorRate: 0.01 })),
+  // budget) on a single worker, but nothing may fail. The wait for the worker
+  // is the same for every request, so cheap ones get the same 1.3 s on top of
+  // their own budget (GET /flags: 100 ms, so 1.4 s, not 750 ms).
+  thresholds: withCounts(thresholds({ latencyScale: 7.5, queueMs: 1300, errorRate: 0.01 })),
 };
 
 export default function () {
