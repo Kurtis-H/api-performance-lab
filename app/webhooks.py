@@ -134,8 +134,10 @@ def resolve_public(host: str, port: int, *, allow_private: bool = False) -> str:
     """One address for host, after checking every address it resolves to is public."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as error:
-        raise UnsafeUrl(f"Can't resolve {host}") from error
+    except (socket.gaierror, UnicodeError) as error:
+        # UnicodeError: a name that can't even be encoded for DNS, such as a
+        # label over 63 characters. It is refused like any other bad host.
+        raise UnsafeUrl(f"Can't resolve {host[:60]}") from error
     addresses = sorted({str(info[4][0]) for info in infos})
     if not addresses:
         raise UnsafeUrl(f"Can't resolve {host}")
@@ -238,7 +240,13 @@ class Dispatcher:
         with self.engine.begin() as conn:
             rows = conn.execute(_CLAIM, {"batch": self.batch}).mappings().all()
             for row in rows:
-                status, error = self._send(row)
+                try:
+                    status, error = self._send(row)
+                except Exception as failure:  # noqa: BLE001 - one bad row must not undo the batch
+                    # Without this, the exception would roll back every delivery
+                    # in the batch, re-sending the good ones on each pass.
+                    WEBHOOK_FAILURES.labels("error").inc()
+                    status, error = None, f"{type(failure).__name__}: {failure}"
                 if status is not None and 200 <= status < 300:
                     conn.execute(
                         text(

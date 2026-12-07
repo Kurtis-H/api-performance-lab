@@ -230,7 +230,8 @@ class WebhookIn(BaseModel):
         max_length=500,
         # A host name, an optional port up to 65535, then a path. No IP
         # literals: partners have names, and a name is what TLS checks.
-        pattern=r"^https?://[A-Za-z0-9][A-Za-z0-9.\-]*"
+        # Each DNS label is 1 to 63 characters, with no empty ones ("a..b").
+        pattern=r"^https?://[A-Za-z0-9][A-Za-z0-9\-]{0,62}(\.[A-Za-z0-9\-]{1,63})*"
         r"(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?"
         r"(/[^\s]*)?$",
         description="https only, to a host name that resolves to public addresses (http "
