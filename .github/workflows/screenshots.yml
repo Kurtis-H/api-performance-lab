@@ -17,6 +17,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces this run; runs on main finish.
+concurrency:
+  group: screenshots-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   screenshots:
     name: Screenshots of the running stack
