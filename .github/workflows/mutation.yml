@@ -23,6 +23,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces this run; runs on main finish.
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/booking
 

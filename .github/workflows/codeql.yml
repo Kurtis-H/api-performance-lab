@@ -11,6 +11,11 @@ permissions:
   contents: read
   security-events: write
 
+# A newer push to the same pull request replaces this run; runs on main finish.
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     runs-on: ubuntu-latest
