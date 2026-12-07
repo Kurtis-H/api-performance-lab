@@ -250,6 +250,103 @@ def add_routes(app: FastAPI, c: Context) -> None:
         for event_id in waitlist_core.lines_for_seats(session, seat_ids):
             waitlist_core.advance(session, event_id, settings.waitlist_offer_seconds)
 
+    def _take_seats(
+        session: Session, user: AuthUser, seat_ids: list[int]
+    ) -> tuple[list[Seat], dict[int, datetime]]:
+        """Lock and check the order's seats. Returns them, and when each one's event
+        starts (for the cancellation deadline; a join, not a query of its own)."""
+        if not seat_ids:
+            return [], {}
+        with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
+        # A seat back on sale goes to the waitlist before this buyer
+        # can take it (app/waitlist.py), unless this buyer is next.
+        _settle_waitlists(session, seat_ids)
+        if settings.has("race"):
+            # Problem: race. Read without locking, check, do slow work, then
+            # write unconditionally. Two buyers can both pass the check.
+            query = with_start.where(Seat.id.in_(seat_ids))
+        else:
+            # Fix: lock the rows (in id order, so overlapping orders can't
+            # deadlock) before checking them. A second buyer waits here and then
+            # sees the seat as sold. Only the seats are locked (OF seats), not
+            # their event.
+            query = (
+                with_start.where(Seat.id.in_(seat_ids)).order_by(Seat.id).with_for_update(of=Seat)
+            )
+        rows = session.execute(query).all()
+        seats = [seat for seat, _ in rows]
+        starts = {seat.event_id: start for seat, start in rows}
+        _check_seats(seats, seat_ids)
+        # After the lock, in its own statement: see _check_holds.
+        _check_holds(session, user, seat_ids)
+        _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
+        return seats, starts
+
+    def _relock_and_recheck(
+        session: Session,
+        user: AuthUser,
+        body: OrderIn,
+        seats_cents: int,
+        lines: list[shop.Line],
+        promo: Any,
+        priced: Any,
+    ) -> tuple[list[shop.Line], Any]:
+        """After paying: lock the stock and the code, briefly, and price again. A
+        changed price fails the order (the caller voids the charge)."""
+        # Problem oversell / promo_race: skip the lock, so the payment sits
+        # between the check and the write (the switches exist to prove the
+        # race tests catch it).
+        if lines and not settings.has("oversell"):
+            lines = shop.load_products(session, body.products, lock=True)
+        if promo is not None and not settings.has("promo_race"):
+            promo = _find_promo(session, user, body.promo_code, lock=True)
+        if shop.price(seats_cents, lines, promo).total_cents != priced.total_cents:
+            raise HTTPException(
+                409,
+                "The price changed while you were paying. You weren't charged: "
+                "check your basket and try again.",
+            )
+        return lines, promo
+
+    def _mark_sold(
+        session: Session, seat_ids: list[int], seats: list[Seat], lines: list[shop.Line], promo: Any
+    ) -> None:
+        """Take the seats, the stock and one use of the code."""
+        if seat_ids and settings.has("race"):
+            session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
+        else:
+            for seat in seats:
+                seat.status = "sold"
+        for line in lines:
+            if line.product.stock is not None:
+                line.product.stock -= line.quantity
+        if promo is not None:
+            promo.uses += 1
+            PROMO_USES.inc()
+
+    def _record_order(
+        session: Session, user: AuthUser, key: str, claimed_at: datetime | None, order: Order
+    ) -> None:
+        """Point the idempotency claim at the new order, if this request still owns it."""
+        recorded = session.execute(
+            update(OrderRequest)
+            .where(
+                OrderRequest.user_id == user.id,
+                OrderRequest.key == key,
+                OrderRequest.created_at == claimed_at,
+            )
+            .values(order_id=order.id)
+            .returning(OrderRequest.key)
+        ).first()
+        if recorded is None:
+            # This request ran so long its claim was taken over: the
+            # other request owns the purchase now, so this one stops.
+            raise HTTPException(
+                409,
+                "This order is still being placed. Check your orders before trying again.",
+                headers={"Retry-After": "1"},
+            )
+
     @app.post(
         "/orders",
         status_code=201,
@@ -331,40 +428,7 @@ def add_routes(app: FastAPI, c: Context) -> None:
         owed = checkout.card is not None
         charge: payments.Charge | None = None
         try:
-            seats: list[Seat] = []
-            # When each event starts, for the order's cancellation deadline. It
-            # comes with the seats (a join, not a query of its own).
-            starts: dict[int, datetime] = {}
-            with_start = select(Seat, Event.starts_at).join(Event, Event.id == Seat.event_id)
-            if seat_ids:
-                # A seat back on sale goes to the waitlist before this buyer
-                # can take it (app/waitlist.py), unless this buyer is next.
-                _settle_waitlists(session, seat_ids)
-            if seat_ids and settings.has("race"):
-                # Problem: race. Read without locking, check, do slow work, then
-                # write unconditionally. Two buyers can both pass the check.
-                rows = session.execute(with_start.where(Seat.id.in_(seat_ids))).all()
-                seats = [seat for seat, _ in rows]
-                starts = {seat.event_id: start for seat, start in rows}
-                _check_seats(seats, seat_ids)
-                _check_holds(session, user, seat_ids)
-                _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
-            elif seat_ids:
-                # Fix: lock the rows (in id order, so overlapping orders can't
-                # deadlock) before checking them. A second buyer waits here and then
-                # sees the seat as sold.
-                # Only the seats are locked (OF seats), not their event.
-                rows = session.execute(
-                    with_start.where(Seat.id.in_(seat_ids))
-                    .order_by(Seat.id)
-                    .with_for_update(of=Seat)
-                ).all()
-                seats = [seat for seat, _ in rows]
-                starts = {seat.event_id: start for seat, start in rows}
-                _check_seats(seats, seat_ids)
-                # After the lock, in its own statement: see _check_holds.
-                _check_holds(session, user, seat_ids)
-                _check_buyer_cap(session, user, seats, settings.max_seats_per_buyer_per_event)
+            seats, starts = _take_seats(session, user, seat_ids)
 
             # The shop costs no queries for an order of seats alone. Products and
             # the promo code are priced from plain reads and paid for before
@@ -385,91 +449,17 @@ def add_routes(app: FastAPI, c: Context) -> None:
             charge = _pay(checkout, user, priced.total_cents)
             owed = False  # settled: approved or nothing to charge (a decline raised)
 
-            # Now lock the stock and the code, briefly, and check them again.
-            # Problem oversell / promo_race: skip the lock, so the payment sits
-            # between the check and the write (the switches exist to prove the
-            # race tests catch it).
-            if lines and not settings.has("oversell"):
-                lines = shop.load_products(session, body.products, lock=True)
-            if promo is not None and not settings.has("promo_race"):
-                promo = _find_promo(session, user, body.promo_code, lock=True)
-            if shop.price(seats_cents, lines, promo).total_cents != priced.total_cents:
-                raise HTTPException(
-                    409,
-                    "The price changed while you were paying. You weren't charged: "
-                    "check your basket and try again.",
-                )
-            if seat_ids and settings.has("race"):
-                session.execute(update(Seat).where(Seat.id.in_(seat_ids)).values(status="sold"))
-            else:
-                for seat in seats:
-                    seat.status = "sold"
-            for line in lines:
-                if line.product.stock is not None:
-                    line.product.stock -= line.quantity
-            if promo is not None:
-                promo.uses += 1
-                PROMO_USES.inc()
-
-            order = Order(
-                user_id=user.id,
-                total_cents=priced.total_cents,
-                discount_cents=priced.discount_cents,
-                promo_code=promo.code if promo else None,
-                reference=new_reference(),
+            lines, promo = _relock_and_recheck(
+                session, user, body, seats_cents, lines, promo, priced
             )
-            if charge is not None:
-                order.payment_brand = charge.brand
-                order.payment_last4 = charge.last4
-                order.payment_charge_id = charge.charge_id
-            if checkout.address is not None:
-                a = checkout.address
-                order.ship_name, order.ship_line1, order.ship_line2 = a.name, a.line1, a.line2
-                order.ship_city, order.ship_state = a.city, a.state
-                order.ship_postal_code, order.ship_country = a.postal_code, a.country
+            _mark_sold(session, seat_ids, seats, lines, promo)
+            order = _new_order(user, priced, promo, charge, checkout)
             session.add(order)
             session.flush()
             if idempotency_key is not None:
-                recorded = session.execute(
-                    update(OrderRequest)
-                    .where(
-                        OrderRequest.user_id == user.id,
-                        OrderRequest.key == idempotency_key,
-                        OrderRequest.created_at == claimed_at,
-                    )
-                    .values(order_id=order.id)
-                    .returning(OrderRequest.key)
-                ).first()
-                if recorded is None:
-                    # This request ran so long its claim was taken over: the
-                    # other request owns the purchase now, so this one stops.
-                    raise HTTPException(
-                        409,
-                        "This order is still being placed. Check your orders before trying again.",
-                        headers={"Retry-After": "1"},
-                    )
-            session.add_all(
-                OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
-            )
-            session.add_all(
-                OrderProduct(
-                    order_id=order.id,
-                    product_id=line.product.id,
-                    quantity=line.quantity,
-                    price_cents=line.product.price_cents,
-                )
-                for line in lines
-            )
-            # Add-ons for an event the buyer has seats at from an earlier order: the
-            # one case that needs its own query for a start time.
-            missing = {
-                line.product.event_id for line in lines if line.product.event_id is not None
-            } - starts.keys()
-            if missing:
-                for event_id, start in session.execute(
-                    select(Event.id, Event.starts_at).where(Event.id.in_(missing))
-                ):
-                    starts[event_id] = start
+                _record_order(session, user, idempotency_key, claimed_at, order)
+            _add_lines(session, order, seats, lines)
+            _add_missing_starts(session, lines, starts)
             if settings.has("receipt_in_request") and settings.smtp_host:
                 # Problem: receipt_in_request. Email the receipt before the order
                 # commits: a mail server that's down or slow now fails or stalls
@@ -481,36 +471,13 @@ def add_routes(app: FastAPI, c: Context) -> None:
             )
             session.commit()
             ORDERS_CREATED.inc()
-            return _order_out(
-                order,
-                OrderParts(
-                    items=[
-                        OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents)
-                        for s in seats
-                    ],
-                    products=[
-                        OrderProductOut(
-                            product_id=line.product.id,
-                            name=line.product.name,
-                            quantity=line.quantity,
-                            price_cents=line.product.price_cents,
-                        )
-                        for line in lines
-                    ],
-                    starts=list(starts.values()),
-                ),
-            )
-        except HTTPException as failed:
+            return _order_out(order, _new_order_parts(seats, lines, starts))
+        except Exception as failed:
+            # Undo what this request did outside the database, then the claim.
             if charge is not None:
                 payments.void(charge)  # the order failed after the card was charged
-            if owed and failed.status_code != 402:  # only a decline counts here
-                _give_back(user)
-            _free(session, user, idempotency_key, claimed_at)
-            raise
-        except Exception:
-            if charge is not None:
-                payments.void(charge)
-            if owed:
+            # Only a decline (402) keeps the token; any other failure gives it back.
+            if owed and not (isinstance(failed, HTTPException) and failed.status_code == 402):
                 _give_back(user)
             _free(session, user, idempotency_key, claimed_at)
             raise
@@ -673,3 +640,75 @@ def _check_shipping(checkout: Checkout, lines: list[shop.Line]) -> None:
         raise HTTPException(
             400, "Only merch is shipped: leave out the shipping address for this order."
         )
+
+
+def _new_order(
+    user: AuthUser, priced: Any, promo: Any, charge: payments.Charge | None, checkout: Checkout
+) -> Order:
+    """The order row: totals, the code, the card's brand and last four, the address."""
+    order = Order(
+        user_id=user.id,
+        total_cents=priced.total_cents,
+        discount_cents=priced.discount_cents,
+        promo_code=promo.code if promo else None,
+        reference=new_reference(),
+    )
+    if charge is not None:
+        order.payment_brand = charge.brand
+        order.payment_last4 = charge.last4
+        order.payment_charge_id = charge.charge_id
+    if checkout.address is not None:
+        a = checkout.address
+        order.ship_name, order.ship_line1, order.ship_line2 = a.name, a.line1, a.line2
+        order.ship_city, order.ship_state = a.city, a.state
+        order.ship_postal_code, order.ship_country = a.postal_code, a.country
+    return order
+
+
+def _add_lines(session: Session, order: Order, seats: list[Seat], lines: list[shop.Line]) -> None:
+    """One row per seat and per product, at the price paid."""
+    session.add_all(
+        OrderItem(order_id=order.id, seat_id=s.id, price_cents=s.price_cents) for s in seats
+    )
+    session.add_all(
+        OrderProduct(
+            order_id=order.id,
+            product_id=line.product.id,
+            quantity=line.quantity,
+            price_cents=line.product.price_cents,
+        )
+        for line in lines
+    )
+
+
+def _add_missing_starts(
+    session: Session, lines: list[shop.Line], starts: dict[int, datetime]
+) -> None:
+    """Add-ons for an event the buyer has seats at from an earlier order: the one
+    case that needs its own query for a start time."""
+    missing = {
+        line.product.event_id for line in lines if line.product.event_id is not None
+    } - starts.keys()
+    if missing:
+        for event_id, start in session.execute(
+            select(Event.id, Event.starts_at).where(Event.id.in_(missing))
+        ):
+            starts[event_id] = start
+
+
+def _new_order_parts(
+    seats: list[Seat], lines: list[shop.Line], starts: dict[int, datetime]
+) -> OrderParts:
+    return OrderParts(
+        items=[OrderItemOut(seat_id=s.id, label=s.label, price_cents=s.price_cents) for s in seats],
+        products=[
+            OrderProductOut(
+                product_id=line.product.id,
+                name=line.product.name,
+                quantity=line.quantity,
+                price_cents=line.product.price_cents,
+            )
+            for line in lines
+        ],
+        starts=list(starts.values()),
+    )
