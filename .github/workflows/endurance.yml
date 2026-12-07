@@ -1,0 +1,67 @@
+name: Endurance (stress, spike, soak)
+
+# The long load tests CI doesn't run on every change: they take about 45
+# minutes together. Stress finds where one worker bends, spike checks a sudden
+# rush, and soak looks for slow leaks over 30 minutes. Weekly, on demand, and
+# when these tests themselves change.
+on:
+  schedule:
+    - cron: "41 7 * * 0"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/endurance.yml"
+      - "perf/k6/stress.js"
+      - "perf/k6/spike.js"
+      - "perf/k6/soak.js"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: endurance
+  cancel-in-progress: false
+
+jobs:
+  endurance:
+    name: Stress, spike and soak against one API
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: booking
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+        with:
+          k6-version: "2.4.0"
+      - name: Start the API
+        run: |
+          bash scripts/serve.sh > api.log 2>&1 &
+          for i in $(seq 1 120); do curl -sf localhost:8000/health && exit 0; sleep 1; done
+          cat api.log; exit 1
+      - name: Stress (to 300 users; judged on errors and query budgets)
+        run: k6 run --quiet perf/k6/stress.js | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Spike (10 to 300 users in 10 s)
+        if: ${{ !cancelled() }}
+        run: k6 run --quiet perf/k6/spike.js | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Soak (30 users for 30 minutes; memory growth under 5 MB a minute)
+        if: ${{ !cancelled() }}
+        run: k6 run --quiet perf/k6/soak.js | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The API's log, if a run failed
+        if: failure()
+        run: tail -n 200 api.log
