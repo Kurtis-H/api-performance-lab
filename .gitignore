@@ -6,7 +6,10 @@ __pycache__/
 .ruff_cache/
 .coverage
 htmlcov/
-results/
+# k6 writes run summaries here and can't create the folder itself, so the
+# folder is kept (with its .gitkeep) and its contents ignored.
+results/*
+!results/.gitkeep
 api*.log
 api.pid
 consumers/
