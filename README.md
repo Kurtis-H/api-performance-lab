@@ -272,6 +272,8 @@ The rules, each with a test:
 
 Demo codes in the seed data: `WELCOME10` (10% off everything), `SEATS20` (20% off seats), `SHOP5` ($5 off add-ons and merch over $20) and `EXPIRED`.
 
+**The fakes price like the API.** Both apps' component tests run against fake backends, and a fake that prices a promo code differently would let a wrong total pass. [contracts/pricing-cases.json](contracts/pricing-cases.json) holds 13 cases on the seeded codes (rounding, case, scope, the minimum at and one cent under, a fixed amount larger than what it applies to, expired and unknown codes). `tests/unit/test_pricing_cases.py` checks the API against them, and [booking-web](https://github.com/Kurtis-H/booking-web) and [booking-mobile](https://github.com/Kurtis-H/booking-mobile) check their fakes against a copy that their CI keeps identical to this one. On the first run the web fake failed two cases (it had no `SEATS20`) and the mobile fake six (it counted the minimum on products only, ignored what a code applies to, and could take off more than the products cost).
+
 An order of seats alone costs no extra queries: the product and promo lookups only run when an order has them. Rows are locked in one order everywhere (seats, the buyer, products, then the promo code), so orders and holds can't deadlock.
 
 **The fuzzer found two crashes on the first run.** Product and event ids are 32-bit in Postgres, but the request schema allowed up to 2^53, so a large id made the database fail (500) instead of answering 404. Schemathesis generated exactly that id within seconds.
