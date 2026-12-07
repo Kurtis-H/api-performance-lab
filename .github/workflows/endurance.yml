@@ -55,12 +55,15 @@ jobs:
           for i in $(seq 1 120); do curl -sf localhost:8000/health && exit 0; sleep 1; done
           cat api.log; exit 1
       - name: Stress (to 300 users; judged on errors and query budgets)
+        shell: bash # with pipefail, so tee doesn't hide k6's exit code
         run: k6 run --quiet perf/k6/stress.js | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Spike (10 to 300 users in 10 s)
         if: ${{ !cancelled() }}
+        shell: bash # with pipefail, so tee doesn't hide k6's exit code
         run: k6 run --quiet perf/k6/spike.js | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Soak (30 users for 30 minutes; memory growth under 5 MB a minute)
         if: ${{ !cancelled() }}
+        shell: bash # with pipefail, so tee doesn't hide k6's exit code
         run: k6 run --quiet perf/k6/soak.js | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The API's log, if a run failed
         if: failure()
