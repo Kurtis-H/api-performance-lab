@@ -8,6 +8,7 @@ codes, content types and body schemas, and never a 5xx.
 from __future__ import annotations
 
 import itertools
+import os
 from collections.abc import Iterator
 
 import httpx
@@ -83,7 +84,7 @@ _support_keys = itertools.cycle(SUPPORT_KEYS[1:])
 
 @schema.parametrize()
 @settings(
-    max_examples=40,
+    max_examples=int(os.environ.get("FUZZ_EXAMPLES", "40")),
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much],
 )
