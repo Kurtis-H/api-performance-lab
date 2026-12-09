@@ -37,7 +37,7 @@ def _lines(products_cents: int) -> list:
 
 
 @given(seats=CENTS, products=CENTS, promo=promos)
-def test_a_discount_never_exceeds_what_it_applies_to_and_totals_never_go_negative(seats, products, promo):
+def test_a_discount_never_exceeds_its_base_and_totals_never_go_negative(seats, products, promo):
     try:
         priced = shop.price(seats, _lines(products), promo)
     except HTTPException as refused:
@@ -80,7 +80,12 @@ def test_money_is_printed_to_the_exact_cent(cents):
     assert mail.cents(cents) == _exact_dollars(cents)
 
 
-@given(flag=st.text(min_size=1, max_size=20), user=st.integers(1, 10**9), lower=st.integers(0, 100), raise_by=st.integers(0, 100))
+@given(
+    flag=st.text(min_size=1, max_size=20),
+    user=st.integers(1, 10**9),
+    lower=st.integers(0, 100),
+    raise_by=st.integers(0, 100),
+)
 def test_raising_a_rollout_never_turns_a_flag_off_for_anyone(flag, user, lower, raise_by):
     higher = min(100, lower + raise_by)
     if flags.is_on(flags.Flag(flag, True, lower), user):
@@ -133,7 +138,11 @@ def _luhn_number(draw: st.DrawFn) -> str:
     raise AssertionError("some check digit always works")
 
 
-@given(number=st.composite(_luhn_number)(), position=st.integers(0, 18), new=st.sampled_from("0123456789"))
+@given(
+    number=st.composite(_luhn_number)(),
+    position=st.integers(0, 18),
+    new=st.sampled_from("0123456789"),
+)
 def test_any_single_mistyped_digit_fails_the_card_check(number, position, new):
     assume(position < len(number) and number[position] != new)
     typo = number[:position] + new + number[position + 1 :]
