@@ -49,7 +49,15 @@ jobs:
       - name: Type check
         run: mypy
       - name: Unit, API, security, concurrency and contract tests
-        run: pytest --cov --cov-report=term-missing --cov-fail-under=80
+        run: pytest --cov --cov-report=term-missing --cov-fail-under=80 --junitxml=reports/junit.xml
+      - name: Hunt flaky tests across recent runs (flaky-hunter)
+        # Keeps the last 30 runs' reports in the Actions cache and flags tests that
+        # flip between pass and fail; the count is left as a notice on this check run.
+        if: always()
+        uses: Kurtis-H/flaky-hunter@707c989f8413d7981307a1c575ddbba0a4ef9e6a # main, 1.1.0
+        with:
+          junit: reports/junit.xml
+          cache-key-prefix: flaky-api-performance-lab
       - name: Dependency audit
         run: pip-audit --skip-editable
 
