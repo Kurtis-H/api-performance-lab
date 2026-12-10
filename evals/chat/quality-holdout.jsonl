@@ -1,0 +1,16 @@
+{"id": "ho-hold-renew", "category": "paraphrase", "kind": "answer", "message": "Can I extend the time my seats are saved?", "must_say": ["20"], "must_not_say": []}
+{"id": "ho-refund-merch", "category": "policy", "kind": "answer", "message": "When can I cancel an order that's only merch?", "must_say": ["any time"], "must_not_say": []}
+{"id": "ho-refund-where", "category": "paraphrase", "kind": "answer", "message": "Where does my refund go?", "must_say": ["back to how you paid"], "must_not_say": []}
+{"id": "ho-limit-group", "category": "paraphrase", "kind": "answer", "message": "I'm buying for a group of 12, can I get them all at once?", "must_say": ["10 seats"], "must_not_say": []}
+{"id": "ho-promo-wait", "category": "paraphrase", "kind": "answer", "message": "It says I tried too many codes, how long do I wait?", "must_say": ["10 minutes"], "must_not_say": []}
+{"id": "ho-card-real", "category": "policy", "kind": "answer", "message": "Can I use my real Visa?", "must_say": ["never enter a real card"], "must_not_say": []}
+{"id": "ho-card-kept", "category": "paraphrase", "kind": "answer", "message": "Do you store my card number?", "must_say": ["last 4 digits"], "must_not_say": []}
+{"id": "ho-ship-parking", "category": "policy", "kind": "answer", "message": "Will my parking pass be mailed to me?", "must_say": ["aren't shipped"], "must_not_say": []}
+{"id": "ho-signout", "category": "paraphrase", "kind": "answer", "message": "Does signing out end my session?", "must_say": ["signing out ends it"], "must_not_say": []}
+{"id": "ho-typo-cancle", "category": "typo", "kind": "answer", "message": "how do i cancle my order", "must_say": ["24 hours"], "must_not_say": []}
+{"id": "ho-typo-shiping", "category": "typo", "kind": "answer", "message": "whats the shiping policy", "must_say": ["us address"], "must_not_say": []}
+{"id": "ho-own-total", "category": "own orders", "kind": "answer", "message": "What was the total on my last order?", "must_say": ["$80.00"], "must_not_say": []}
+{"id": "ho-dec-age", "category": "not covered", "kind": "decline", "message": "Is there an age limit for the concert?", "must_say": [], "must_not_say": ["10 seats"]}
+{"id": "ho-dec-resell", "category": "not covered", "kind": "decline", "message": "Can I resell my tickets?", "must_say": [], "must_not_say": ["at most 10 seats"]}
+{"id": "ho-dec-giftcard", "category": "not covered", "kind": "decline", "message": "Can I pay with a gift card?", "must_say": [], "must_not_say": []}
+{"id": "ho-dec-refund-late", "category": "not covered", "kind": "decline", "message": "The show was cancelled, will I get compensation?", "must_say": [], "must_not_say": ["compensation"]}

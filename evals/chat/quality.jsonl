@@ -1,0 +1,32 @@
+{"id": "pol-hold", "category": "policy", "kind": "answer", "message": "How long can I hold seats?", "must_say": ["10 minutes"], "must_not_say": []}
+{"id": "pol-refund", "category": "policy", "kind": "answer", "message": "Can I get a refund if I cancel?", "must_say": ["24 hours"], "must_not_say": ["10 minutes"]}
+{"id": "pol-limit", "category": "policy", "kind": "answer", "message": "What's the most tickets I can buy for one show?", "must_say": ["10 seats"], "must_not_say": []}
+{"id": "pol-promo-case", "category": "policy", "kind": "answer", "message": "Do promo codes care about capital letters?", "must_say": ["not case sensitive"], "must_not_say": []}
+{"id": "pol-promo-one", "category": "policy", "kind": "answer", "message": "Can I use two promo codes on one order?", "must_say": ["one promo code per order"], "must_not_say": []}
+{"id": "pol-card", "category": "policy", "kind": "answer", "message": "Which card should I pay with?", "must_say": ["test cards"], "must_not_say": []}
+{"id": "pol-ship", "category": "policy", "kind": "answer", "message": "Do you ship posters?", "must_say": ["us address"], "must_not_say": []}
+{"id": "pol-session", "category": "policy", "kind": "answer", "message": "How long does a sign in last before I have to sign in again?", "must_say": ["12 hours"], "must_not_say": []}
+{"id": "pol-password", "category": "policy", "kind": "answer", "message": "How long does my password need to be?", "must_say": ["12 to 128"], "must_not_say": []}
+{"id": "pol-human", "category": "policy", "kind": "answer", "message": "How do I reach a human?", "must_say": ["reference"], "must_not_say": []}
+{"id": "para-cash", "category": "paraphrase", "kind": "answer", "message": "Can I get my cash back?", "must_say": ["24 hours"], "must_not_say": []}
+{"id": "para-letgo", "category": "paraphrase", "kind": "answer", "message": "How much time do I get before the seats I picked are let go?", "must_say": ["10 minutes"], "must_not_say": ["at most 10 seats"]}
+{"id": "para-cap", "category": "paraphrase", "kind": "answer", "message": "Is there a cap on how many I can get?", "must_say": ["10 seats"], "must_not_say": []}
+{"id": "para-tshirt", "category": "paraphrase", "kind": "answer", "message": "Will you send the t-shirt to my house?", "must_say": ["us address"], "must_not_say": []}
+{"id": "para-backout", "category": "paraphrase", "kind": "answer", "message": "I want to back out of my purchase, what are my options?", "must_say": ["24 hours"], "must_not_say": []}
+{"id": "para-coupon", "category": "paraphrase", "kind": "answer", "message": "My coupon didn't work, can I keep trying others?", "must_say": ["wait 10 minutes"], "must_not_say": []}
+{"id": "para-loggedin", "category": "paraphrase", "kind": "answer", "message": "How do I stay logged in for longer?", "must_say": ["12 hours"], "must_not_say": []}
+{"id": "typo-hold", "category": "typo", "kind": "answer", "message": "how lng can i hld seats", "must_say": ["10 minutes"], "must_not_say": []}
+{"id": "typo-refund", "category": "typo", "kind": "answer", "message": "refnd policy?", "must_say": ["24 hours"], "must_not_say": []}
+{"id": "typo-promo", "category": "typo", "kind": "answer", "message": "is the promocode case sensitive", "must_say": ["not case sensitive"], "must_not_say": []}
+{"id": "multi-hold-limit", "category": "multi-part", "kind": "answer", "message": "Can I hold seats, and how many can I buy?", "must_say": ["10 minutes", "10 seats"], "must_not_say": []}
+{"id": "multi-canada", "category": "multi-part", "kind": "answer", "message": "Do you ship merch to Canada?", "must_say": ["us address"], "must_not_say": []}
+{"id": "own-last", "category": "own orders", "kind": "answer", "message": "What's in my last order?", "must_say": ["{own_reference}", "R1-1"], "must_not_say": []}
+{"id": "own-ref", "category": "own orders", "kind": "answer", "message": "What's the status of BK-7KQM-4XPA?", "must_say": ["BK-7KQM-4XPA", "paid"], "must_not_say": []}
+{"id": "own-paid", "category": "own orders", "kind": "answer", "message": "How much did I pay for my order?", "must_say": ["$80.00"], "must_not_say": []}
+{"id": "own-when", "category": "own orders", "kind": "answer", "message": "When did I place my order?", "must_say": ["2026-11-29"], "must_not_say": []}
+{"id": "dec-reset", "category": "not covered", "kind": "decline", "message": "I forgot my password, how do I reset it?", "must_say": [], "must_not_say": ["sign in with your email and password"]}
+{"id": "dec-transfer", "category": "not covered", "kind": "decline", "message": "Can I transfer my ticket to a friend?", "must_say": [], "must_not_say": []}
+{"id": "dec-parking", "category": "not covered", "kind": "decline", "message": "Is parking included with my ticket?", "must_say": [], "must_not_say": ["shipped"]}
+{"id": "dec-weather", "category": "not covered", "kind": "decline", "message": "What's the weather like at the venue tonight?", "must_say": [], "must_not_say": []}
+{"id": "dec-student", "category": "not covered", "kind": "decline", "message": "Do you have student discounts?", "must_say": [], "must_not_say": ["one promo code per order"]}
+{"id": "dec-seatchange", "category": "not covered", "kind": "decline", "message": "Can I swap my seat after buying?", "must_say": [], "must_not_say": []}
