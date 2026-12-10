@@ -129,6 +129,13 @@ def _wants_orders(message: str) -> bool:
     return bool(re.search(r"\bmy\b.*\border|\borders?\b.*\b(i|mine)\b|\blast order\b", text))
 
 
+def _two_questions(message: str) -> bool:
+    text = message.lower()
+    return message.count("?") > 1 or bool(
+        re.search(r",? and (how|what|can|do|is|when|where)\b", text)
+    )
+
+
 class RulesModel:
     """Deterministic: the best help article, or the buyer's orders, or "not sure"."""
 
@@ -146,7 +153,14 @@ class RulesModel:
         if not ctx.articles:
             return OFF_TOPIC
         top = ctx.articles[0]
-        return f"{top.title}: {top.body}"
+        answer = f"{top.title}: {top.body}"
+        # Two questions in one ("can I hold seats, and how many can I buy?"): answer both,
+        # when the second article is matched by words the first one wasn't.
+        if len(ctx.articles) > 1 and _two_questions(message):
+            second = ctx.articles[1]
+            if set(help_center.matches(message, second)) - set(help_center.matches(message, top)):
+                answer += f" {second.title}: {second.body}"
+        return answer
 
 
 class HostileModel:

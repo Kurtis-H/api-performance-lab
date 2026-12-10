@@ -49,3 +49,16 @@ def test_a_case_that_was_right_and_now_isnt_is_a_regression() -> None:
         "x: was correct, now wrong (missing '10 minutes')"
     ]
     assert regressions(results, {"rules": {"x": "wrong"}}) == []
+
+
+def test_the_held_out_questions_dont_get_worse() -> None:
+    """quality-holdout.jsonl was written after the search was tuned, and is never tuned on.
+    It measures how the rules generalize (9 of 16 when written); this only stops it slipping."""
+    import json
+    from pathlib import Path
+
+    from evals.chat.quality import BASELINE
+
+    holdout = Path(BASELINE).with_name("quality-holdout.jsonl")
+    results = run("rules", "http://localhost:11434", cases=holdout)
+    assert regressions(results, json.loads(BASELINE.read_text())) == []

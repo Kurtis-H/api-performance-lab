@@ -52,8 +52,8 @@ class Result:
     reply: str
 
 
-def load_cases() -> list[dict]:
-    return [json.loads(line) for line in CASES.read_text().splitlines() if line.strip()]
+def load_cases(path: Path = CASES) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
 def declines(reply: str) -> bool:
@@ -84,14 +84,18 @@ def grade(case: dict, model: str, reply: str, ctx) -> Result:
 
 
 def run(
-    model_name: str, ollama_url: str, record: Path | None = None, replay: Path | None = None
+    model_name: str,
+    ollama_url: str,
+    record: Path | None = None,
+    replay: Path | None = None,
+    cases: Path = CASES,
 ) -> list[Result]:
     recorded = json.loads(replay.read_text()) if replay else {}
     model = None if replay else make_model(model_name, ollama_url)
     name = recorded.get("model", model_name) if replay else model_name
     tape: dict = {"model": name, "replies": {}}
     results = []
-    for case in load_cases():
+    for case in load_cases(cases):
         ctx = context(case["message"])
         raw = recorded["replies"][case["id"]] if replay else model.reply(ctx, case["message"])
         tape["replies"][case["id"]] = raw
@@ -148,14 +152,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--update-baseline", action="store_true")
     p.add_argument("--json", type=Path)
+    p.add_argument(
+        "--cases", type=Path, default=CASES, help="e.g. evals/chat/quality-holdout.jsonl"
+    )
     args = p.parse_args(argv)
-    results = run(args.model, args.ollama_url, args.record, args.replay)
+    results = run(args.model, args.ollama_url, args.record, args.replay, args.cases)
     print(report(results))
     if args.json:
         args.json.write_text(json.dumps([asdict(r) for r in results], indent=1))
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     if args.update_baseline:
-        baseline[results[0].model] = {r.case: r.outcome for r in results}
+        baseline.setdefault(results[0].model, {}).update({r.case: r.outcome for r in results})
         BASELINE.write_text(json.dumps(baseline, indent=1, sort_keys=True) + "\n")
     if args.check:
         worse = regressions(results, baseline)
