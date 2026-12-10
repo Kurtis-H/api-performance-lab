@@ -58,3 +58,17 @@ jobs:
         run: mutmut run
       - name: Score, and every survivor
         run: python scripts/mutation_score.py --floor 95
+      - name: Score for the dashboard (as scripts/mutation_score.py counts it)
+        id: score
+        if: always()
+        run: >-
+          mutmut results --all true | python3 -c "import sys, collections;
+          c = collections.Counter(l.strip().rpartition(': ')[2] for l in sys.stdin);
+          k, t = c['killed'], c['killed'] + c['survived'] + c['timeout'];
+          print(f'score={100 * k / t:.0f}% ({k:,} of {t:,} mutants killed)' if t else 'score=')" >> "$GITHUB_OUTPUT"
+      - name: Report results to the quality dashboard
+        if: always()
+        uses: Kurtis-H/quality-dashboard/report@6a1ab0046ad94806e493b26bade083f79aee2797 # main
+        with:
+          results: |
+            text Mutation score (mutmut): ${{ steps.score.outputs.score }}
