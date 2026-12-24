@@ -94,7 +94,7 @@ jobs:
           # run inside the base so it reads the base's code.
           [ -f ../base/scripts/export_openapi.py ] || cp scripts/export_openapi.py ../base/scripts/
           (cd ../base && pip install -q -e . && python scripts/export_openapi.py "$GITHUB_WORKSPACE/base.json")
-      - uses: oasdiff/oasdiff-action/breaking@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
+      - uses: oasdiff/oasdiff-action/breaking@3fe3c9d05cf99c7b9e85983096bba7cfada9d1d9 # v0.2.8
         with:
           base: base.json
           revision: revision.json
@@ -115,7 +115,7 @@ jobs:
           PY
       - id: prove
         continue-on-error: true
-        uses: oasdiff/oasdiff-action/breaking@4f50425ca28af94d3ece0bd23d5a59bc321eacd8 # v0.2.4
+        uses: oasdiff/oasdiff-action/breaking@3fe3c9d05cf99c7b9e85983096bba7cfada9d1d9 # v0.2.8
         with:
           base: base.json
           revision: broken.json
